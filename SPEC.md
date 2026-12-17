@@ -167,3 +167,14 @@ To guarantee identical results across every VM:
 - **Strings**: `.length` and `.slice(start, end?)` operate on UTF-16 code units (JS parity: `"😀".length == 2`). `"ab".split("")` returns `["a", "b"]`.
 - **Indexing**: Negative, fractional, or out-of-bounds list reads return `none`. Unknown properties/methods on `String` and `List` throw a runtime error.
 - **Block Expressions**: Both `match` block arms and lambda blocks evaluate to their last expression when no explicit `return` is executed; `return` inside a `match` arm exits the enclosing function.
+
+---
+
+## 9. VM Implementation & Conformance Rules
+
+Every ClearCode VM implementation (Rust, JS, WASM) **must** adhere to these engineering invariants:
+1. **Default-Option Sandbox Verification**: Sandbox limits (`maxSteps`, `maxCallDepth`, `maxBytes`, cycle safety, capability-gated `print`) must hold under default `EvalOptions` — never rely on artificially lowered test limits.
+2. **Fail Loudly (No Silent Fallbacks)**: Unknown properties/methods on built-in types (`String`, `List`), unclosed comments/strings, missing commas, duplicate parameters, and invalid interpolations must produce explicit `SyntaxError` or `RuntimeError` diagnostics rather than returning `none`.
+3. **Checked Indexing & Bounds**: List indexing and slicing must never truncate floats or wrap negative numbers (`n as usize`); invalid read indices return `none`, and invalid write indices throw `RuntimeError`.
+4. **Significant Newlines & Full Keyword Reservation**: Newlines terminate statements (§1.5), and all 36 keywords in §2.3 must be reserved by every lexer.
+5. **Single-Source Conformance**: All VMs must execute `conformance/tests.json` directly (no hand-copied test duplicates), and every new feature or bug fix must ship with both happy-path and adversarial/error-path tests.
