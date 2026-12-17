@@ -468,6 +468,84 @@ fn format_js_number(n: f64) -> String {
     }
 }
 
+/// JS `StringToNumber` (what `Number(s)` does): surrounding whitespace is
+/// ignored, an empty string is 0, `Infinity` with an optional sign, decimal
+/// numbers with an optional exponent, and unsigned `0x` / `0o` / `0b`
+/// integers. Anything else, including Rust-only forms such as `inf`, `nan`
+/// or `1_000`, is NaN.
+fn js_string_to_number(s: &str) -> f64 {
+    // JS WhiteSpace and LineTerminator characters (not Rust's
+    // `char::is_whitespace`, which also includes U+0085).
+    let is_js_space = |c: char| {
+        matches!(c, '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
+            | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
+    };
+    let t = s.trim_matches(is_js_space);
+    if t.is_empty() {
+        return 0.0;
+    }
+    match t {
+        "Infinity" | "+Infinity" => return f64::INFINITY,
+        "-Infinity" => return f64::NEG_INFINITY,
+        _ => {}
+    }
+    let radix = match t.get(..2) {
+        Some("0x" | "0X") => 16,
+        Some("0o" | "0O") => 8,
+        Some("0b" | "0B") => 2,
+        _ => 10,
+    };
+    if radix != 10 {
+        let digits = &t[2..];
+        if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+            return f64::NAN;
+        }
+        // Exact up to 2^128 (u128 -> f64 rounds to nearest, like JS). Longer
+        // literals accumulate in f64, which may differ from JS in the last bit.
+        if let Ok(n) = u128::from_str_radix(digits, radix) {
+            return n as f64;
+        }
+        return digits.chars().fold(0.0, |acc, c| acc * f64::from(radix) + f64::from(c.to_digit(radix).unwrap()));
+    }
+    // Decimal: [+-] digits [. digits] [e [+-] digits], with at least one digit
+    // before or after the point.
+    let b = t.as_bytes();
+    let mut i = usize::from(matches!(b[0], b'+' | b'-'));
+    let int_start = i;
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+    }
+    let mut digits = i - int_start;
+    if i < b.len() && b[i] == b'.' {
+        i += 1;
+        let frac_start = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        digits += i - frac_start;
+    }
+    if digits == 0 {
+        return f64::NAN;
+    }
+    if i < b.len() && matches!(b[i], b'e' | b'E') {
+        i += 1;
+        if i < b.len() && matches!(b[i], b'+' | b'-') {
+            i += 1;
+        }
+        let exp_start = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == exp_start {
+            return f64::NAN;
+        }
+    }
+    if i != b.len() {
+        return f64::NAN;
+    }
+    t.parse().unwrap_or(f64::NAN)
+}
+
 /// JS `Math.round` semantics: ties round toward +Infinity (`round(-2.5) == -2`).
 fn js_round(n: f64) -> f64 {
     if n.is_nan() || n.is_infinite() || n == 0.0 {
@@ -1163,14 +1241,7 @@ impl Vm {
                 Some(Value::Number(n)) => Ok(Value::Number(*n)),
                 Some(Value::Bool(b)) => Ok(Value::Number(if *b { 1.0 } else { 0.0 })),
                 Some(Value::None) | None => Ok(Value::Number(0.0)),
-                Some(Value::Str(s)) => {
-                    let trimmed = s.trim();
-                    if trimmed.is_empty() {
-                        Ok(Value::Number(0.0))
-                    } else {
-                        Ok(Value::Number(trimmed.parse().unwrap_or(f64::NAN)))
-                    }
-                }
+                Some(Value::Str(s)) => Ok(Value::Number(js_string_to_number(s))),
                 _ => Ok(Value::Number(f64::NAN)),
             },
             "keys" => match args.first() {
@@ -1203,15 +1274,27 @@ impl Vm {
                 }))
             }
             "min" | "max" => {
-                let nums: Vec<f64> = args
-                    .iter()
-                    .filter_map(|v| if let Value::Number(n) = v { Some(*n) } else { None })
-                    .collect();
-                let res = if name == "min" {
-                    nums.into_iter().reduce(f64::min).unwrap_or(f64::INFINITY)
-                } else {
-                    nums.into_iter().reduce(f64::max).unwrap_or(f64::NEG_INFINITY)
-                };
+                // JS `Math.min` / `Math.max` over the numeric arguments: NaN
+                // if any is NaN, and -0 is smaller than +0. (Rust's f64::min
+                // would skip NaN.)
+                let is_min = name == "min";
+                let mut res = if is_min { f64::INFINITY } else { f64::NEG_INFINITY };
+                for v in &args {
+                    let Value::Number(n) = v else { continue };
+                    let n = *n;
+                    if n.is_nan() {
+                        res = f64::NAN;
+                        break;
+                    }
+                    let better = if is_min {
+                        n < res || (n == res && n.is_sign_negative())
+                    } else {
+                        n > res || (n == res && n.is_sign_positive())
+                    };
+                    if better {
+                        res = n;
+                    }
+                }
                 Ok(Value::Number(res))
             }
             _ => Err(ClearCodeError::Runtime(format!("Unknown builtin '{name}'"))),
@@ -1256,8 +1339,10 @@ impl Vm {
                 "split" => {
                     let sep = self.display_arg(&args, 0)?;
                     let parts: Vec<Value> = if sep.is_empty() {
-                        // JS parity: "ab".split("") -> ["a", "b"]
-                        s.chars().map(|c| Value::Str(c.to_string())).collect()
+                        // JS parity: split into UTF-16 code units. Half of a
+                        // surrogate pair becomes U+FFFD (SPEC §8: strings are
+                        // well-formed), as JS `toWellFormed()` would give.
+                        s.encode_utf16().map(|u| Value::Str(String::from_utf16_lossy(&[u]))).collect()
                     } else {
                         s.split(&sep).map(|p| Value::Str(p.to_string())).collect()
                     };

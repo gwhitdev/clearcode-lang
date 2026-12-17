@@ -48,6 +48,10 @@ fn main() {
     std::process::exit(if server.shutdown_requested() { 0 } else { 1 });
 }
 
+/// The largest message accepted. A client that announces more is broken; the
+/// server stops instead of allocating without limit.
+const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+
 /// Read one message: headers, a blank line, then `Content-Length` bytes.
 /// Returns `None` at the end of the input.
 fn read_message(input: &mut impl BufRead) -> io::Result<Option<String>> {
@@ -72,7 +76,14 @@ fn read_message(input: &mut impl BufRead) -> io::Result<Option<String>> {
             }
         }
     }
-    let mut body = vec![0; length.unwrap_or(0)];
+    let length = length.unwrap_or(0);
+    if length > MAX_MESSAGE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("message of {length} bytes is larger than {MAX_MESSAGE_BYTES}"),
+        ));
+    }
+    let mut body = vec![0; length];
     input.read_exact(&mut body)?;
     String::from_utf8(body)
         .map(Some)

@@ -217,5 +217,20 @@
       -2,
       3
     ]
+  },
+  {
+    "name": "num() follows JS Number(): 0x / 0b / 0o integers, exact Infinity, no Rust-only forms",
+    "code": "[num(\"0x10\"), num(\"0b11\"), num(\"0o7\"), num(\"inf\"), num(\"Infinity\"), num(\"1_000\"), num(\" 12 \"), num(\"-0x10\")].join(\" \")",
+    "expect": "16 3 7 NaN Infinity NaN 12 NaN"
+  },
+  {
+    "name": "min() and max() are NaN when any argument is NaN, and -0 is smaller than 0, as JS Math.min / Math.max",
+    "code": "[str(min(1, 0 / 0)), str(max(0 / 0, 1)), str(1 / min(0, -0)), str(1 / max(-0, 0))].join(\" \")",
+    "expect": "NaN NaN -Infinity Infinity"
+  },
+  {
+    "name": "split(\"\") splits into UTF-16 code units; a cut surrogate becomes U+FFFD, as JS split(\"\") with toWellFormed()",
+    "code": "[\"a😀b\".split(\"\").length, \"😀\".split(\"\").join(\"|\"), \"ab\".split(\"\").join(\"|\")].join(\" \")",
+    "expect": "4 �|� a|b"
   }
 ]
