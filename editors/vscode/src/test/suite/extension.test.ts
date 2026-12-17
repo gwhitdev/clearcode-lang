@@ -87,7 +87,14 @@ suite("ClearCode extension", () => {
       tabSize: 2,
       insertSpaces: true,
     });
-    assert.strictEqual(edits.length, 1);
-    assert.ok(edits[0].newText.includes("\n  return \"Hello, {name.upper()}!\"\n"), edits[0].newText);
+    // VS Code turns the server's whole-document edit into minimal edits:
+    // apply them and compare the result.
+    const apply = new vscode.WorkspaceEdit();
+    apply.set(doc.uri, edits);
+    assert.ok(await vscode.workspace.applyEdit(apply));
+    assert.strictEqual(
+      doc.getText(),
+      'fn greet(name) {\n  return "Hello, {name.upper()}!"\n}\nlet message = greet("world")\nprnt(message)\n',
+    );
   });
 });
