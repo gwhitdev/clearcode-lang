@@ -167,6 +167,54 @@ fn run_json_conformance_suite() {
     on_test_stack(run_json_conformance_cases);
 }
 
+/// Runs `conformance/analysis.json`: each case lists the diagnostics that
+/// `analyze` must report, in order, with 1-based line and character column.
+#[test]
+fn run_analysis_conformance_suite() {
+    let raw = fs::read_to_string("conformance/analysis.json").unwrap();
+    let mut parser = JsonParser { bytes: raw.as_bytes(), pos: 0 };
+    let JsonVal::Arr(cases) = parser.parse_val() else {
+        panic!("conformance/analysis.json must be a JSON array")
+    };
+    assert!(cases.len() >= 10, "Expected at least 10 analysis cases");
+    for case in cases {
+        let name = case.get("name").unwrap().as_str();
+        let code = case.get("code").unwrap().as_str();
+        let JsonVal::Arr(expected) = case.get("expect").unwrap() else { panic!("'{name}': expect must be a list") };
+        let analysis = clearcode::analyze(code);
+        let got: Vec<String> = analysis
+            .diagnostics
+            .iter()
+            .map(|d| {
+                let (line, col) = analysis.index.line_col(d.span.start);
+                let severity = match d.severity {
+                    clearcode::analysis::Severity::Error => "error",
+                    clearcode::analysis::Severity::Warning => "warning",
+                };
+                format!("{severity} {} {line}:{col} {}", d.code, d.message)
+            })
+            .collect();
+        let want: Vec<String> = expected
+            .iter()
+            .map(|e| {
+                let num = |k: &str| match e.get(k) {
+                    Some(JsonVal::Num(n)) => *n as usize,
+                    other => panic!("'{name}': {k} must be a number, got {other:?}"),
+                };
+                format!(
+                    "{} {} {}:{} {}",
+                    e.get("severity").unwrap().as_str(),
+                    e.get("code").unwrap().as_str(),
+                    num("line"),
+                    num("col"),
+                    e.get("message").unwrap().as_str()
+                )
+            })
+            .collect();
+        assert_eq!(got, want, "Analysis case '{name}'");
+    }
+}
+
 fn run_json_conformance_cases() {
     let raw = fs::read_to_string("conformance/tests.json").unwrap();
     let mut parser = JsonParser { bytes: raw.as_bytes(), pos: 0 };

@@ -1,0 +1,130 @@
+[
+  {
+    "name": "A clean program has no diagnostics",
+    "code": "let tasks = [1, 2]\nfn remaining(list) {\n  return list.filter(t => t > 1).length\n}\nprint(\"{remaining(tasks)} left\")",
+    "expect": []
+  },
+  {
+    "name": "Functions see names declared after them (recursion and mutual recursion)",
+    "code": "fn even(n) { return n == 0 or odd(n - 1) }\nfn odd(n) { return n != 0 and even(n - 1) }\neven(4)",
+    "expect": []
+  },
+  {
+    "name": "A misspelt name is a warning",
+    "code": "let total = 1\nprnt(total)",
+    "expect": [
+      {
+        "severity": "warning",
+        "code": "unknown-name",
+        "line": 2,
+        "col": 1,
+        "message": "Unknown name 'prnt'"
+      }
+    ]
+  },
+  {
+    "name": "Straight-line code cannot use a name before its declaration",
+    "code": "print(x)\nlet x = 1",
+    "expect": [
+      {
+        "severity": "warning",
+        "code": "use-before-declaration",
+        "line": 1,
+        "col": 7,
+        "message": "'x' is used before it is declared"
+      }
+    ]
+  },
+  {
+    "name": "Names declared in a block end with the block",
+    "code": "if true {\n  let inner = 1\n}\ninner",
+    "expect": [
+      {
+        "severity": "warning",
+        "code": "unknown-name",
+        "line": 4,
+        "col": 1,
+        "message": "Unknown name 'inner'"
+      }
+    ]
+  },
+  {
+    "name": "Assigning to an undeclared name is a warning",
+    "code": "count = 1",
+    "expect": [
+      {
+        "severity": "warning",
+        "code": "assign-undeclared",
+        "line": 1,
+        "col": 1,
+        "message": "Cannot assign to undeclared variable 'count'; declare it with `let count = ...`"
+      }
+    ]
+  },
+  {
+    "name": "Names inside string interpolation are checked, with exact positions after escapes",
+    "code": "let name = \"x\"\n\"\\\"{nam}\\\"\"",
+    "expect": [
+      {
+        "severity": "warning",
+        "code": "unknown-name",
+        "line": 2,
+        "col": 5,
+        "message": "Unknown name 'nam'"
+      }
+    ]
+  },
+  {
+    "name": "Every syntax error is reported; the rest of the program is still checked",
+    "code": "let a = (1\nlet b = 2\nfn f() {\n  let c = )\n  return b + d\n}",
+    "expect": [
+      {
+        "severity": "error",
+        "code": "syntax",
+        "line": 2,
+        "col": 1,
+        "message": "Expected ')', got keyword 'let'"
+      },
+      {
+        "severity": "error",
+        "code": "syntax",
+        "line": 4,
+        "col": 11,
+        "message": "Unexpected ')'"
+      },
+      {
+        "severity": "warning",
+        "code": "unknown-name",
+        "line": 5,
+        "col": 14,
+        "message": "Unknown name 'd'"
+      }
+    ]
+  },
+  {
+    "name": "Reserved keywords that are not supported yet get a clear error",
+    "code": "live count = 0",
+    "expect": [
+      {
+        "severity": "error",
+        "code": "syntax",
+        "line": 1,
+        "col": 1,
+        "message": "'live' is a reserved keyword that ClearCode does not support yet"
+      }
+    ]
+  },
+  {
+    "name": "A reserved keyword cannot be a variable name",
+    "code": "let event = 1",
+    "expect": [
+      {
+        "severity": "error",
+        "code": "syntax",
+        "line": 1,
+        "col": 5,
+        "message": "'event' is a reserved keyword and cannot be used as a variable name"
+      }
+    ]
+  }
+]

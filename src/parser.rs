@@ -20,7 +20,7 @@ use crate::source::{LineIndex, SyntaxError};
 /// `Drop` of the AST all recurse once per level, so untrusted source must not be
 /// able to nest without limit: 50,000 `(` used to overflow the native stack.
 /// At this limit a release build fits in a 1 MiB stack (the worst shape, nested
-/// lambdas, overflows 1 MiB only at about 345 levels); an unoptimised debug
+/// lambdas, overflows 1 MiB only at about 315 levels); an unoptimised debug
 /// build needs about 5 MiB. Check this again after changing parser frames.
 pub const MAX_NESTING_DEPTH: usize = 256;
 
@@ -37,13 +37,31 @@ pub fn is_future_keyword(k: &str) -> bool {
     )
 }
 
+/// Parse a whole program. Stops at the first syntax error.
 pub fn parse(source: &str) -> PResult<Vec<Stmt>> {
+    let (program, mut errors) = parse_recovering(source);
+    if errors.is_empty() {
+        Ok(program)
+    } else {
+        Err(errors.swap_remove(0))
+    }
+}
+
+/// Parse a program for an editor: after a syntax error, skip to the end of
+/// that statement and go on. Returns every statement that parsed and every
+/// error, in source order. A lexer error (such as an unclosed string) stops
+/// everything, so the program is empty then.
+pub fn parse_recovering(source: &str) -> (Vec<Stmt>, Vec<SyntaxError>) {
     let index = LineIndex::new(source);
     let mut offsets: Vec<usize> = source.char_indices().map(|(i, _)| i).collect();
     offsets.push(source.len());
-    let tokens = tokenize_mapped(source, &offsets, &index)?;
+    let tokens = match tokenize_mapped(source, &offsets, &index) {
+        Ok(tokens) => tokens,
+        Err(e) => return (Vec::new(), vec![e]),
+    };
     let mut parser = Parser::new(tokens, &index, 0);
-    parser.parse_program()
+    let program = parser.parse_program();
+    (program, parser.errors)
 }
 
 /// Parse the `{expr}` part of an interpolated string. `offsets` maps each char
@@ -81,12 +99,14 @@ struct Parser<'a> {
     /// being parsed.
     last_end: usize,
     index: &'a LineIndex,
+    /// Errors recovered from so far (see `parse_recovering`).
+    errors: Vec<SyntaxError>,
 }
 
 impl<'a> Parser<'a> {
     fn new(tokens: Vec<Token>, index: &'a LineIndex, depth: usize) -> Self {
         let last_end = tokens.first().map_or(0, |t| t.span.start);
-        Parser { tokens, pos: 0, depth, peak: depth, last_end, index }
+        Parser { tokens, pos: 0, depth, peak: depth, last_end, index, errors: Vec::new() }
     }
 
     #[cold]
@@ -219,14 +239,67 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_program(&mut self) -> PResult<Vec<Stmt>> {
+    fn parse_program(&mut self) -> Vec<Stmt> {
         let mut stmts = Vec::new();
         self.skip_newlines();
         while !self.at_eof() {
-            stmts.push(self.parse_stmt()?);
-            self.expect_stmt_end()?;
+            if self.at_punct('}') {
+                // A `}` with no open block: report it and move past it.
+                self.errors.push(self.err("Unexpected '}'", self.peek(0).span));
+                self.next();
+                self.skip_newlines();
+                continue;
+            }
+            if let Some(stmt) = self.parse_stmt_recovering() {
+                stmts.push(stmt);
+            }
         }
-        Ok(stmts)
+        stmts
+    }
+
+    /// Parse one statement and its end. On a syntax error, record it, skip
+    /// to the end of the statement and return `None`.
+    fn parse_stmt_recovering(&mut self) -> Option<Stmt> {
+        let (depth, peak, start_pos) = (self.depth, self.peak, self.pos);
+        let result = self.parse_stmt().and_then(|stmt| self.expect_stmt_end().map(|_| stmt));
+        match result {
+            Ok(stmt) => Some(stmt),
+            Err(e) => {
+                self.errors.push(e);
+                self.depth = depth;
+                self.peak = peak;
+                // An error found at the first token of a later line (such as
+                // `let a = (1` followed by `let b = 2`) means that line was not
+                // part of the broken statement: parse it normally.
+                let at_line_start = self.pos > start_pos
+                    && matches!(self.tokens[self.pos - 1].kind, TokenKind::Newline)
+                    && !self.at_punct('}');
+                if !at_line_start {
+                    self.skip_to_stmt_end();
+                }
+                if self.pos == start_pos && !self.at_eof() && !self.at_punct('}') {
+                    self.next(); // always make progress
+                }
+                self.skip_newlines();
+                None
+            }
+        }
+    }
+
+    /// Skip tokens to the next line break outside brackets, or to a `}` that
+    /// closes the enclosing block (not consumed), or to the end of the file.
+    fn skip_to_stmt_end(&mut self) {
+        let mut depth = 0usize;
+        while !self.at_eof() {
+            match self.peek(0).kind {
+                TokenKind::Newline if depth == 0 => return,
+                TokenKind::Punct('(' | '[' | '{') => depth += 1,
+                TokenKind::Punct('}') if depth == 0 => return,
+                TokenKind::Punct(')' | ']' | '}') => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            self.next();
+        }
     }
 
     /// Start a left-associative operator chain. Returns `(start, outer_peak)`.
@@ -243,25 +316,27 @@ impl<'a> Parser<'a> {
         self.depth = start;
     }
 
-    fn parse_block(&mut self) -> PResult<Vec<Stmt>> {
+    fn parse_block(&mut self) -> PResult<Block> {
         let saved = self.depth;
         self.enter()?;
-        let stmts = self.parse_block_inner()?;
+        let block = self.parse_block_inner()?;
         self.depth = saved;
-        Ok(stmts)
+        Ok(block)
     }
 
-    fn parse_block_inner(&mut self) -> PResult<Vec<Stmt>> {
+    fn parse_block_inner(&mut self) -> PResult<Block> {
         self.skip_newlines();
+        let start = self.start();
         self.expect_punct('{')?;
         let mut stmts = Vec::new();
         self.skip_newlines();
         while !self.at_punct('}') && !self.at_eof() {
-            stmts.push(self.parse_stmt()?);
-            self.expect_stmt_end()?;
+            if let Some(stmt) = self.parse_stmt_recovering() {
+                stmts.push(stmt);
+            }
         }
         self.expect_punct('}')?;
-        Ok(stmts)
+        Ok(Block { stmts, span: self.span_from(start) })
     }
 
     /// Parameter names up to and including `)`, rejecting duplicates.
@@ -340,7 +415,8 @@ impl<'a> Parser<'a> {
                     self.enter()?;
                     let stmt = self.parse_stmt()?;
                     self.depth = saved;
-                    Some(vec![stmt])
+                    let span = stmt.span;
+                    Some(Block { stmts: vec![stmt], span })
                 } else {
                     Some(self.parse_block()?)
                 }
@@ -938,7 +1014,7 @@ o?.key[0](1)
                 params.iter().for_each(|p| out.push(format!("param:{}", text(p.span))));
                 match body {
                     LambdaBody::Expr(b) => sub(b, out),
-                    LambdaBody::Block(stmts) => stmts.iter().for_each(|s| walk_stmt(s, e.span, out)),
+                    LambdaBody::Block(b) => b.stmts.iter().for_each(|s| walk_stmt(s, e.span, out)),
                 }
             }
             ExprKind::Unary { arg, .. } => sub(arg, out),
@@ -983,7 +1059,7 @@ o?.key[0](1)
                     }
                     match &arm.body {
                         MatchBody::Expr(b) => sub(b, out),
-                        MatchBody::Block(stmts) => stmts.iter().for_each(|s| walk_stmt(s, e.span, out)),
+                        MatchBody::Block(b) => b.stmts.iter().for_each(|s| walk_stmt(s, e.span, out)),
                     }
                 }
             }
@@ -1000,17 +1076,18 @@ o?.key[0](1)
             StmtKind::FnDecl { name, params, body } => {
                 out.push(format!("fn:{}", text(name.span)));
                 params.iter().for_each(|p| out.push(format!("param:{}", text(p.span))));
-                body.iter().for_each(|b| walk_stmt(b, s.span, out))
+                body.stmts.iter().for_each(|b| walk_stmt(b, s.span, out))
             }
             StmtKind::Return(e) => e.iter().for_each(|e| walk_expr(e, s.span, out)),
             StmtKind::If { test, consequent, alternate } => {
                 walk_expr(test, s.span, out);
-                consequent.iter().chain(alternate.iter().flatten()).for_each(|b| walk_stmt(b, s.span, out))
+                let blocks = std::iter::once(consequent).chain(alternate.iter());
+                blocks.flat_map(|b| b.stmts.iter()).for_each(|b| walk_stmt(b, s.span, out))
             }
             StmtKind::For { item, iterable, body } => {
                 out.push(format!("for:{}", text(item.span)));
                 walk_expr(iterable, s.span, out);
-                body.iter().for_each(|b| walk_stmt(b, s.span, out))
+                body.stmts.iter().for_each(|b| walk_stmt(b, s.span, out))
             }
             StmtKind::Expr(e) => walk_expr(e, s.span, out),
         }

@@ -16,6 +16,7 @@ use std::rc::Rc;
 use crate::ast::*;
 use crate::parser::parse;
 use crate::source::SyntaxError;
+use crate::stdlib::{self, Receiver};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClearCodeError {
@@ -46,6 +47,20 @@ impl fmt::Display for ClearCodeError {
 
 impl std::error::Error for ClearCodeError {}
 
+/// A user-defined function or lambda, with the environment it closes over.
+pub struct Function {
+    pub params: Vec<String>,
+    pub body: LambdaBody,
+    pub closure: Rc<RefCell<Env>>,
+    pub is_lambda: bool,
+}
+
+/// Bytes charged against `max_bytes` for each list element, object entry or
+/// list copy slot. A fixed number, not `size_of::<Value>()`: the real size
+/// differs between 64-bit native builds and 32-bit WebAssembly, and between
+/// versions, and a program must hit its limits at the same point everywhere.
+const VALUE_SLOT_BYTES: usize = 64;
+
 #[derive(Clone)]
 pub enum Value {
     Number(f64),
@@ -54,12 +69,8 @@ pub enum Value {
     None,
     List(Rc<ListCell>),
     Object(Rc<ObjectCell>),
-    Function {
-        params: Vec<String>,
-        body: LambdaBody,
-        closure: Rc<RefCell<Env>>,
-        is_lambda: bool,
-    },
+    /// Shared, so reading a function variable does not copy its body.
+    Function(Rc<Function>),
     NativeFn(String),
     BoundMethod {
         receiver: Box<Value>,
@@ -354,7 +365,7 @@ impl Value {
                     out.push_str("{Circular}");
                 }
             }
-            Value::Function { .. } | Value::NativeFn(_) | Value::BoundMethod { .. } => out.push_str("<fn>"),
+            Value::Function(_) | Value::NativeFn(_) | Value::BoundMethod { .. } => out.push_str("<fn>"),
         }
         out.len() <= limit
     }
@@ -681,12 +692,12 @@ impl Vm {
                 Ok(val)
             }
             StmtKind::FnDecl { name, params, body } => {
-                let func = Value::Function {
+                let func = Value::Function(Rc::new(Function {
                     params: params.iter().map(|p| p.text.clone()).collect(),
                     body: LambdaBody::Block(body.clone()),
                     closure: Rc::clone(env),
                     is_lambda: false,
-                };
+                }));
                 env.borrow_mut().define(name.text.clone(), func.clone());
                 Ok(func)
             }
@@ -699,9 +710,9 @@ impl Vm {
             }
             StmtKind::If { test, consequent, alternate } => {
                 if self.eval_expr(test, env)?.is_truthy() {
-                    self.eval_block(consequent, env)
+                    self.eval_block(&consequent.stmts, env)
                 } else if let Some(alt) = alternate {
-                    self.eval_block(alt, env)
+                    self.eval_block(&alt.stmts, env)
                 } else {
                     Ok(Value::None)
                 }
@@ -711,7 +722,7 @@ impl Vm {
                 let elements = match iter_val {
                     Value::List(l) => {
                         let len = l.borrow().len();
-                        self.charge_bytes(len * std::mem::size_of::<Value>())?;
+                        self.charge_bytes(len * VALUE_SLOT_BYTES)?;
                         l.borrow().clone()
                     }
                     _ => return Err(ClearCodeError::Runtime("for ... in expects a list".into()).into()),
@@ -721,7 +732,7 @@ impl Vm {
                     self.tick()?;
                     let loop_env = self.new_env(Some(Rc::clone(env)));
                     loop_env.borrow_mut().define(item.text.clone(), el);
-                    last = self.eval_block(body, &loop_env)?;
+                    last = self.eval_block(&body.stmts, &loop_env)?;
                 }
                 Ok(last)
             }
@@ -743,27 +754,16 @@ impl Vm {
             };
         }
         match &obj {
-            Value::Str(s) => match prop {
-                "length" => Ok(Value::Number(s.encode_utf16().count() as f64)),
-                "trim" | "lower" | "upper" | "includes" | "startsWith" | "endsWith"
-                | "split" | "replace" | "slice" => Ok(Value::BoundMethod {
-                    receiver: Box::new(obj),
-                    method: prop.to_string(),
-                }),
-                _ => Err(ClearCodeError::Runtime(format!(
-                    "Unknown property '{prop}' on String"
-                ))),
+            // Members come from the standard-library table (`stdlib.rs`).
+            Value::Str(s) => match stdlib::member(Receiver::String, prop) {
+                Some(e) if e.name == "length" => Ok(Value::Number(s.encode_utf16().count() as f64)),
+                Some(e) => Ok(Value::BoundMethod { receiver: Box::new(obj.clone()), method: e.name.to_string() }),
+                None => Err(ClearCodeError::Runtime(format!("Unknown property '{prop}' on String"))),
             },
-            Value::List(l) => match prop {
-                "length" => Ok(Value::Number(l.borrow().len() as f64)),
-                "filter" | "map" | "find" | "any" | "all" | "push" | "unshift" | "join"
-                | "slice" | "includes" => Ok(Value::BoundMethod {
-                    receiver: Box::new(obj),
-                    method: prop.to_string(),
-                }),
-                _ => Err(ClearCodeError::Runtime(format!(
-                    "Unknown property '{prop}' on List"
-                ))),
+            Value::List(l) => match stdlib::member(Receiver::List, prop) {
+                Some(e) if e.name == "length" => Ok(Value::Number(l.borrow().len() as f64)),
+                Some(e) => Ok(Value::BoundMethod { receiver: Box::new(obj.clone()), method: e.name.to_string() }),
+                None => Err(ClearCodeError::Runtime(format!("Unknown property '{prop}' on List"))),
             },
             Value::Object(map) => Ok(map.borrow().get(prop).cloned().unwrap_or(Value::None)),
             _ => Err(ClearCodeError::Runtime(format!(
@@ -817,7 +817,7 @@ impl Vm {
                 Ok(Value::Str(out))
             }
             ExprKind::List(items) => {
-                self.charge_bytes(items.len() * std::mem::size_of::<Value>())?;
+                self.charge_bytes(items.len() * VALUE_SLOT_BYTES)?;
                 let mut vals = Vec::with_capacity(items.len());
                 for it in items {
                     vals.push(self.eval_expr(it, env)?);
@@ -839,12 +839,12 @@ impl Vm {
                 }
                 Ok(Value::new_object(map))
             }
-            ExprKind::Lambda { params, body } => Ok(Value::Function {
+            ExprKind::Lambda { params, body } => Ok(Value::Function(Rc::new(Function {
                 params: params.iter().map(|p| p.text.clone()).collect(),
                 body: body.clone(),
                 closure: Rc::clone(env),
                 is_lambda: true,
-            }),
+            }))),
             ExprKind::Unary { op, arg } => {
                 let v = self.eval_expr(arg, env)?;
                 match op.as_str() {
@@ -957,7 +957,7 @@ impl Vm {
                     if matched {
                         return match &arm.body {
                             MatchBody::Expr(e) => self.eval_expr(e, env),
-                            MatchBody::Block(stmts) => self.eval_block(stmts, env),
+                            MatchBody::Block(b) => self.eval_block(&b.stmts, env),
                         };
                     }
                 }
@@ -1101,7 +1101,8 @@ impl Vm {
 
     fn invoke(&mut self, callee: &Value, args: Vec<Value>) -> Result<Value, ClearCodeError> {
         match callee {
-            Value::Function { params, body, closure, is_lambda } => {
+            Value::Function(f) => {
+                let Function { params, body, closure, is_lambda } = &**f;
                 self.call_depth += 1;
                 if self.call_depth > self.max_call_depth {
                     self.call_depth -= 1;
@@ -1117,7 +1118,7 @@ impl Vm {
                         Ok(v) | Err(EvalControl::Return(v)) => Ok(v),
                         Err(EvalControl::Err(e)) => Err(e),
                     },
-                    LambdaBody::Block(stmts) => match self.eval_block(stmts, &call_env) {
+                    LambdaBody::Block(b) => match self.eval_block(&b.stmts, &call_env) {
                         Ok(v) => Ok(if *is_lambda { v } else { Value::None }),
                         Err(EvalControl::Return(v)) => Ok(v),
                         Err(EvalControl::Err(e)) => Err(e),
@@ -1175,7 +1176,7 @@ impl Vm {
             "keys" => match args.first() {
                 Some(Value::Object(m)) => {
                     let ks: Vec<Value> = m.borrow().keys().cloned().map(Value::Str).collect();
-                    self.charge_bytes(ks.len() * std::mem::size_of::<Value>())?;
+                    self.charge_bytes(ks.len() * VALUE_SLOT_BYTES)?;
                     Ok(Value::new_list(ks))
                 }
                 _ => Ok(Value::new_list(vec![])),
@@ -1183,7 +1184,7 @@ impl Vm {
             "values" => match args.first() {
                 Some(Value::Object(m)) => {
                     let vs: Vec<Value> = m.borrow().values().cloned().collect();
-                    self.charge_bytes(vs.len() * std::mem::size_of::<Value>())?;
+                    self.charge_bytes(vs.len() * VALUE_SLOT_BYTES)?;
                     Ok(Value::new_list(vs))
                 }
                 _ => Ok(Value::new_list(vec![])),
@@ -1260,7 +1261,7 @@ impl Vm {
                     } else {
                         s.split(&sep).map(|p| Value::Str(p.to_string())).collect()
                     };
-                    self.charge_bytes(parts.len() * std::mem::size_of::<Value>() + s.len())?;
+                    self.charge_bytes(parts.len() * VALUE_SLOT_BYTES + s.len())?;
                     Ok(Value::new_list(parts))
                 }
                 "replace" => {
@@ -1288,7 +1289,7 @@ impl Vm {
                 "filter" => {
                     let cb = args.first().cloned().unwrap_or(Value::None);
                     let snapshot = list_rc.borrow().clone();
-                    self.charge_bytes(snapshot.len() * std::mem::size_of::<Value>())?;
+                    self.charge_bytes(snapshot.len() * VALUE_SLOT_BYTES)?;
                     let mut out = Vec::new();
                     for (idx, item) in snapshot.into_iter().enumerate() {
                         if self.invoke(&cb, vec![item.clone(), Value::Number(idx as f64)])?.is_truthy() {
@@ -1300,7 +1301,7 @@ impl Vm {
                 "map" => {
                     let cb = args.first().cloned().unwrap_or(Value::None);
                     let snapshot = list_rc.borrow().clone();
-                    self.charge_bytes(snapshot.len() * std::mem::size_of::<Value>())?;
+                    self.charge_bytes(snapshot.len() * VALUE_SLOT_BYTES)?;
                     let mut out = Vec::with_capacity(snapshot.len());
                     for (idx, item) in snapshot.into_iter().enumerate() {
                         out.push(self.invoke(&cb, vec![item, Value::Number(idx as f64)])?);
@@ -1310,7 +1311,7 @@ impl Vm {
                 "find" => {
                     let cb = args.first().cloned().unwrap_or(Value::None);
                     let snapshot = list_rc.borrow().clone();
-                    self.charge_bytes(snapshot.len() * std::mem::size_of::<Value>())?;
+                    self.charge_bytes(snapshot.len() * VALUE_SLOT_BYTES)?;
                     for (idx, item) in snapshot.into_iter().enumerate() {
                         if self.invoke(&cb, vec![item.clone(), Value::Number(idx as f64)])?.is_truthy() {
                             return Ok(item);
@@ -1321,7 +1322,7 @@ impl Vm {
                 "any" => {
                     let cb = args.first().cloned().unwrap_or(Value::None);
                     let snapshot = list_rc.borrow().clone();
-                    self.charge_bytes(snapshot.len() * std::mem::size_of::<Value>())?;
+                    self.charge_bytes(snapshot.len() * VALUE_SLOT_BYTES)?;
                     for (idx, item) in snapshot.into_iter().enumerate() {
                         if self.invoke(&cb, vec![item, Value::Number(idx as f64)])?.is_truthy() {
                             return Ok(Value::Bool(true));
@@ -1332,7 +1333,7 @@ impl Vm {
                 "all" => {
                     let cb = args.first().cloned().unwrap_or(Value::None);
                     let snapshot = list_rc.borrow().clone();
-                    self.charge_bytes(snapshot.len() * std::mem::size_of::<Value>())?;
+                    self.charge_bytes(snapshot.len() * VALUE_SLOT_BYTES)?;
                     for (idx, item) in snapshot.into_iter().enumerate() {
                         if !self.invoke(&cb, vec![item, Value::Number(idx as f64)])?.is_truthy() {
                             return Ok(Value::Bool(false));
@@ -1341,14 +1342,14 @@ impl Vm {
                     Ok(Value::Bool(true))
                 }
                 "push" => {
-                    self.charge_bytes(std::mem::size_of::<Value>())?;
+                    self.charge_bytes(VALUE_SLOT_BYTES)?;
                     let v = args.first().cloned().unwrap_or(Value::None);
                     list_rc.borrow_mut().push(v);
                     Ok(Value::Number(list_rc.borrow().len() as f64))
                 }
                 "unshift" => {
                     let len = list_rc.borrow().len();
-                    self.charge_bytes((len + 1) * std::mem::size_of::<Value>())?;
+                    self.charge_bytes((len + 1) * VALUE_SLOT_BYTES)?;
                     let v = args.first().cloned().unwrap_or(Value::None);
                     list_rc.borrow_mut().insert(0, v);
                     Ok(Value::Number(list_rc.borrow().len() as f64))
@@ -1375,7 +1376,7 @@ impl Vm {
                     let borrowed = list_rc.borrow();
                     let (start, end) = normalize_slice_bounds(borrowed.len(), args.first(), args.get(1));
                     let slice_vec = borrowed[start..end].to_vec();
-                    self.charge_bytes(slice_vec.len() * std::mem::size_of::<Value>())?;
+                    self.charge_bytes(slice_vec.len() * VALUE_SLOT_BYTES)?;
                     Ok(Value::new_list(slice_vec))
                 }
                 "includes" => {
@@ -1404,7 +1405,7 @@ fn reachable_envs(root: &Value) -> HashSet<usize> {
         match v {
             Value::List(l) => work.push(Reach::List(Rc::clone(l))),
             Value::Object(o) => work.push(Reach::Object(Rc::clone(o))),
-            Value::Function { closure, .. } => work.push(Reach::Env(Rc::clone(closure))),
+            Value::Function(f) => work.push(Reach::Env(Rc::clone(&f.closure))),
             Value::BoundMethod { receiver, .. } => push(receiver, work),
             _ => {}
         }
@@ -1465,11 +1466,9 @@ pub fn evaluate(source: &str, opts: EvalOptions) -> Result<EvalResult, ClearCode
     let mut vm = Vm::new(&opts);
 
     let root = vm.new_env(None);
-    for builtin in [
-        "print", "str", "num", "bool", "keys", "values", "min", "max", "round", "floor", "ceil", "abs",
-    ] {
+    for builtin in stdlib::FUNCTIONS {
         root.borrow_mut()
-            .define(builtin.into(), Value::NativeFn(builtin.into()));
+            .define(builtin.name.into(), Value::NativeFn(builtin.name.into()));
     }
 
     let mut last = Value::None;
@@ -1547,11 +1546,13 @@ mod tests {
 
     #[test]
     fn unreachable_closure_cycles_are_freed_and_reachable_ones_kept() {
-        let func = |env: &Rc<RefCell<Env>>| Value::Function {
-            params: vec![],
-            body: LambdaBody::Expr(Box::new(Expr::new(ExprKind::Literal(Literal::None), Span::default()))),
-            closure: Rc::clone(env),
-            is_lambda: true,
+        let func = |env: &Rc<RefCell<Env>>| {
+            Value::Function(Rc::new(Function {
+                params: vec![],
+                body: LambdaBody::Expr(Box::new(Expr::new(ExprKind::Literal(Literal::None), Span::default()))),
+                closure: Rc::clone(env),
+                is_lambda: true,
+            }))
         };
         // Two environments, each holding a closure over itself: a cycle each.
         let kept = Env::new(None);

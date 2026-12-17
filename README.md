@@ -33,8 +33,11 @@ cargo test
 # Run a ClearCode program natively
 cargo run -- run examples/hello.clear
 
-# Validate syntax or inspect the parsed AST
+# Check syntax and names without running (add --json for machine-readable output)
 cargo run -- check examples/hello.clear
+cargo run -- check --json examples/hello.clear
+
+# Inspect the parsed AST
 cargo run -- ast examples/hello.clear
 ```
 

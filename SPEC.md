@@ -201,3 +201,23 @@ Every change to the VM **must** keep these engineering invariants:
 4. **Significant Newlines & Full Keyword Reservation**: Newlines terminate statements (§1.5), and all 36 keywords in §2.3 must be reserved by every lexer.
 5. **Single-Source Conformance**: The test suite executes `conformance/tests.json` directly (no hand-copied test duplicates), natively and in WebAssembly, and every new feature or bug fix must ship with both happy-path and adversarial/error-path tests.
 6. **WebAssembly Compatibility**: The library must build for `wasm32-unknown-unknown` and pass the test suite on `wasm32-wasip1`. It must not use threads or touch the filesystem, processes or environment variables (the CLI in `src/main.rs` may). A WASM module has a 1 MiB stack by default, so every limit in §7 must hold on a 1 MiB stack in a release build.
+
+---
+
+## 10. Static Checks (`clearcode check` and Editors)
+
+`clearcode check` and the language server analyse a program without running it. The rules match the VM, so a warning points at code that fails or misbehaves when it runs. Test cases: `conformance/analysis.json`.
+
+**Scopes.** The root scope holds the built-in functions (§6) and the top-level names. Every `{ }` block is a scope; a function or lambda adds a scope for its parameters, and a `for` loop adds one for its loop variable. `let x` again in the same scope reassigns the same variable.
+
+**Visibility.** Code that runs straight away can use a name only after the statement that declares it. A function or lambda body runs later, when it is called, so it can use every name of the scopes around it, including names declared after it. This makes recursion and mutual recursion work.
+
+| Code | Severity | Meaning |
+| :--- | :--- | :--- |
+| `syntax` | error | The program does not parse. After an error, checking continues with the next statement, so one run reports every syntax error. |
+| `unknown-name` | warning | A name that no scope declares (often a typo: `prnt`). |
+| `use-before-declaration` | warning | Straight-line code uses a name before its `let` or `fn`. |
+| `assign-undeclared` | warning | `x = ...` where no scope declares `x`. Use `let x = ...`. |
+
+`clearcode check --json <file>` prints the diagnostics as a JSON array of `{severity, code, message, line, col, end_line, end_col}`, with 1-based lines and character columns. It exits with status 1 when there is an error, and 0 when there are only warnings.
+

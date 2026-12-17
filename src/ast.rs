@@ -34,6 +34,14 @@ pub struct Name {
     pub span: Span,
 }
 
+/// Statements in `{ }`. `span` covers the braces. The single `if` of an
+/// `else if` is a block without braces; its span is that statement's span.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stmt {
     pub kind: StmtKind,
@@ -43,10 +51,10 @@ pub struct Stmt {
 #[derive(Debug, Clone, PartialEq)]
 pub enum StmtKind {
     LetDecl { name: Name, init: Expr },
-    FnDecl { name: Name, params: Vec<Name>, body: Vec<Stmt> },
+    FnDecl { name: Name, params: Vec<Name>, body: Block },
     Return(Option<Expr>),
-    If { test: Expr, consequent: Vec<Stmt>, alternate: Option<Vec<Stmt>> },
-    For { item: Name, iterable: Expr, body: Vec<Stmt> },
+    If { test: Expr, consequent: Block, alternate: Option<Block> },
+    For { item: Name, iterable: Expr, body: Block },
     Expr(Expr),
 }
 
@@ -73,13 +81,13 @@ pub struct MatchArm {
 #[derive(Debug, Clone, PartialEq)]
 pub enum MatchBody {
     Expr(Expr),
-    Block(Vec<Stmt>),
+    Block(Block),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum LambdaBody {
     Expr(Box<Expr>),
-    Block(Vec<Stmt>),
+    Block(Block),
 }
 
 #[derive(Debug, Clone, PartialEq)]
