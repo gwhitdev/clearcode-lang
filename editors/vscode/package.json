@@ -81,6 +81,7 @@
     "watch": "tsc -watch -p .",
     "test": "npm run compile && npm run test:grammar",
     "test:grammar": "vscode-tmgrammar-test -g syntaxes/clear.tmLanguage.json \"test/**/*.test.clear\"",
+    "test:integration": "npm run compile && node ./out/test/runTest.js",
     "package": "vsce package",
     "package:platform": "scripts/package-platform.sh"
   },
@@ -88,9 +89,12 @@
     "vscode-languageclient": "^12.0.0"
   },
   "devDependencies": {
+    "@types/mocha": "^10.0.10",
     "@types/node": "^20.0.0",
     "@types/vscode": "~1.91.0",
+    "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^4.1.1",
+    "mocha": "^11.8.0",
     "typescript": "~5.9.3",
     "vscode-tmgrammar-test": "^0.1.3"
   }

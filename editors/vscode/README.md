@@ -43,7 +43,13 @@ npm run package:platform -- aarch64-apple-darwin   # cross-compile for another p
 
 A bundled server runs only on its own platform, so it goes only into a platform-specific package (`vsce package --target`). Publish one per platform: Linux x64 / arm64, macOS x64 / arm64 and Windows x64 / arm64.
 
+`npm run test:integration` downloads VS Code and runs the extension in it against `test/fixture/` (CI does this on every pull request; set `CLEARCODE_LSP_PATH` to the server to test).
+
 The grammar tests in `test/syntax.test.clear` are generated: edit `test/generate.py` and run `python3 test/generate.py`.
+
+## Releasing
+
+Push a tag `vscode-v<version>` that matches `version` in package.json. The release workflow packages the extension for every platform and publishes it to the VS Code Marketplace and Open VSX, if the repository has the `VSCE_PAT` and `OVSX_PAT` secrets. The publisher in package.json (`gwhitdev`) must match your Marketplace publisher ID.
 
 ## Settings
 

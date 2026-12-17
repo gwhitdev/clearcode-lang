@@ -22,8 +22,9 @@ One Rust VM everywhere: native in ClearView and the CLI, WebAssembly in the brow
 - [x] Static analysis: scopes, references, and warnings for unknown names, use before declaration and undeclared assignment (`clearcode check`, `--json`)
 - [x] Language server `clearcode-lsp`: diagnostics, hover, go to definition, references, highlights, outline, rename, completion, signature help
 - [x] VS Code extension in `editors/vscode/` (also for VS Code forks such as Antigravity): grammar, language configuration, snippets, language client
-- [ ] CI: build `clearcode-lsp` for Linux x64, macOS arm64 / x64 and Windows x64, and package one extension per platform
-- [ ] Publish the extension to the VS Code Marketplace and Open VSX
+- [x] CI (`.github/workflows/ci.yml`): Rust tests, clippy, WebAssembly tests, grammar tests, the extension running in VS Code, and one package per platform (Linux x64 / arm64, macOS arm64 / x64, Windows x64)
+- [x] Release workflow (`.github/workflows/release-extension.yml`): tag `vscode-v<version>` to package and publish
+- [ ] Publish the extension: add the `VSCE_PAT` and `OVSX_PAT` repository secrets and push the first `vscode-v0.1.0` tag
 - [x] Formatter: `clearcode fmt`, `fmt --check`, and document formatting in the language server (indentation, trailing whitespace, blank lines)
 - [ ] Optional gradual type annotations & static type checking (`let x: number = 1`)
 

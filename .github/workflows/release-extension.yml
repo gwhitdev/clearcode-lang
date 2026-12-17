@@ -1,0 +1,77 @@
+name: Release VS Code extension
+
+# Push a tag such as `vscode-v0.1.0` to package the extension for every
+# platform and publish it. Publishing needs repository secrets: VSCE_PAT for
+# the VS Code Marketplace and OVSX_PAT for Open VSX. A store whose secret is
+# missing is skipped; the packages are always attached to the workflow run.
+
+on:
+  push:
+    tags: ["vscode-v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package ${{ matrix.vsce }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { os: ubuntu-latest, rust: x86_64-unknown-linux-gnu, vsce: linux-x64 }
+          - { os: ubuntu-24.04-arm, rust: aarch64-unknown-linux-gnu, vsce: linux-arm64 }
+          - { os: macos-latest, rust: aarch64-apple-darwin, vsce: darwin-arm64 }
+          - { os: macos-latest, rust: x86_64-apple-darwin, vsce: darwin-x64 }
+          - { os: windows-latest, rust: x86_64-pc-windows-msvc, vsce: win32-x64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: editors/vscode
+      - name: Check the tag matches the extension version
+        shell: bash
+        working-directory: editors/vscode
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          test "${GITHUB_REF_NAME}" = "vscode-v${version}" || { echo "Tag ${GITHUB_REF_NAME} does not match package.json version ${version}"; exit 1; }
+      - name: Build the server and package the extension
+        shell: bash
+        working-directory: editors/vscode
+        run: scripts/package-platform.sh ${{ matrix.rust }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clearcode-${{ matrix.vsce }}
+          path: editors/vscode/*.vsix
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: package
+    runs-on: ubuntu-latest
+    env:
+      VSCE_PAT: ${{ secrets.VSCE_PAT }}
+      OVSX_PAT: ${{ secrets.OVSX_PAT }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: vsix
+          merge-multiple: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Publish to the VS Code Marketplace
+        if: env.VSCE_PAT != ''
+        run: npx --yes @vscode/vsce publish --packagePath vsix/*.vsix
+      - name: Publish to Open VSX
+        if: env.OVSX_PAT != ''
+        run: for f in vsix/*.vsix; do npx --yes ovsx publish "$f" --pat "$OVSX_PAT"; done
+      - name: Note skipped stores
+        if: env.VSCE_PAT == '' || env.OVSX_PAT == ''
+        run: echo "::notice::A store was skipped because its secret (VSCE_PAT or OVSX_PAT) is not set. The packages are attached to this run."

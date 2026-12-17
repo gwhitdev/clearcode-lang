@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: Rust (native and WebAssembly)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown, wasm32-wasip1
+      - uses: Swatinem/rust-cache@v2
+      - name: Test (debug)
+        run: cargo test --workspace
+      - name: Test (release)
+        run: cargo test --workspace --release
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Examples are formatted
+        run: cargo run --quiet -- fmt --check examples/hello.clear
+      - name: Build the library for the browser
+        run: cargo build --lib --release --target wasm32-unknown-unknown
+      - uses: bytecodealliance/actions/wasmtime/setup@v1
+      - name: Test inside WebAssembly (1 MiB stack)
+        run: cargo test --release --target wasm32-wasip1
+        env:
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime run --dir=.
+
+  extension:
+    name: VS Code extension
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+      - name: Build the language server
+        run: cargo build -p clearcode-lsp
+      - run: npm ci
+      - name: Compile and test the grammar
+        run: npm test
+      - name: Run the extension in VS Code
+        run: xvfb-run -a npm run test:integration
+        env:
+          CLEARCODE_LSP_PATH: ${{ github.workspace }}/target/debug/clearcode-lsp
+
+  package:
+    name: Package ${{ matrix.vsce }}
+    needs: [rust, extension]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, rust: x86_64-unknown-linux-gnu, vsce: linux-x64 }
+          - { os: ubuntu-24.04-arm, rust: aarch64-unknown-linux-gnu, vsce: linux-arm64 }
+          - { os: macos-latest, rust: aarch64-apple-darwin, vsce: darwin-arm64 }
+          - { os: macos-latest, rust: x86_64-apple-darwin, vsce: darwin-x64 }
+          - { os: windows-latest, rust: x86_64-pc-windows-msvc, vsce: win32-x64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+      - run: npm ci
+        working-directory: editors/vscode
+      - name: Build the server and package the extension
+        shell: bash
+        working-directory: editors/vscode
+        run: scripts/package-platform.sh ${{ matrix.rust }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clearcode-${{ matrix.vsce }}
+          path: editors/vscode/*.vsix
+          if-no-files-found: error
