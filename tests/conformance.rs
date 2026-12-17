@@ -312,14 +312,15 @@ fn negative_and_fractional_list_indices_return_none() {
 #[test]
 fn unclosed_block_comment_is_syntax_error() {
     let err = parse("/* never closed").err().unwrap();
-    assert!(err.contains("Unclosed block comment"), "Got: {err}");
+    assert!(err.message.contains("Unclosed block comment"), "Got: {err}");
 }
 
 #[test]
 fn string_interpolation_rejects_statements_and_trailing_tokens_with_source_pos() {
     assert!(parse("\"{let y = 1}\"").is_err());
     let err = parse("\n\n\"{a b}\"").err().unwrap();
-    assert!(err.contains("3:"), "Expected line 3 in error, got: {err}");
+    // `b` is on line 3, column 5; its byte offset is 6.
+    assert_eq!((err.line, err.col, err.span.start), (3, 5, 6), "got: {err}");
 }
 
 #[test]
@@ -444,7 +445,7 @@ fn deep_nesting_within_limit_runs_on_small_stack() {
 fn excessive_nesting_is_syntax_error_not_stack_overflow() {
     for (name, src) in nested_programs(20_000) {
         match eval_on_small_stack(src) {
-            Err(ClearCodeError::Syntax(msg)) if msg.contains("Nesting too deep") => {}
+            Err(ClearCodeError::Syntax(e)) if e.message.contains("Nesting too deep") => {}
             other => panic!("{name}: expected nesting syntax error, got {other:?}"),
         }
     }

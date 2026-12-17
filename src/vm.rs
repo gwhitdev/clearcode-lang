@@ -15,10 +15,11 @@ use std::rc::Rc;
 
 use crate::ast::*;
 use crate::parser::parse;
+use crate::source::SyntaxError;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClearCodeError {
-    Syntax(String),
+    Syntax(SyntaxError),
     Runtime(String),
     StepLimitExceeded(usize),
     CallDepthExceeded(usize),
@@ -673,30 +674,30 @@ impl Vm {
 
     fn eval_stmt(&mut self, stmt: &Stmt, env: &Rc<RefCell<Env>>) -> Result<Value, EvalControl> {
         self.tick()?;
-        match stmt {
-            Stmt::LetDecl { name, init } => {
+        match &stmt.kind {
+            StmtKind::LetDecl { name, init } => {
                 let val = self.eval_expr(init, env)?;
-                env.borrow_mut().define(name.clone(), val.clone());
+                env.borrow_mut().define(name.text.clone(), val.clone());
                 Ok(val)
             }
-            Stmt::FnDecl { name, params, body } => {
+            StmtKind::FnDecl { name, params, body } => {
                 let func = Value::Function {
-                    params: params.clone(),
+                    params: params.iter().map(|p| p.text.clone()).collect(),
                     body: LambdaBody::Block(body.clone()),
                     closure: Rc::clone(env),
                     is_lambda: false,
                 };
-                env.borrow_mut().define(name.clone(), func.clone());
+                env.borrow_mut().define(name.text.clone(), func.clone());
                 Ok(func)
             }
-            Stmt::Return(expr) => {
+            StmtKind::Return(expr) => {
                 let val = match expr {
                     Some(e) => self.eval_expr(e, env)?,
                     None => Value::None,
                 };
                 Err(EvalControl::Return(val))
             }
-            Stmt::If { test, consequent, alternate } => {
+            StmtKind::If { test, consequent, alternate } => {
                 if self.eval_expr(test, env)?.is_truthy() {
                     self.eval_block(consequent, env)
                 } else if let Some(alt) = alternate {
@@ -705,7 +706,7 @@ impl Vm {
                     Ok(Value::None)
                 }
             }
-            Stmt::For { item, iterable, body } => {
+            StmtKind::For { item, iterable, body } => {
                 let iter_val = self.eval_expr(iterable, env)?;
                 let elements = match iter_val {
                     Value::List(l) => {
@@ -719,12 +720,12 @@ impl Vm {
                 for el in elements {
                     self.tick()?;
                     let loop_env = self.new_env(Some(Rc::clone(env)));
-                    loop_env.borrow_mut().define(item.clone(), el);
+                    loop_env.borrow_mut().define(item.text.clone(), el);
                     last = self.eval_block(body, &loop_env)?;
                 }
                 Ok(last)
             }
-            Stmt::Expr(e) => self.eval_expr(e, env),
+            StmtKind::Expr(e) => self.eval_expr(e, env),
         }
     }
 
@@ -794,8 +795,8 @@ impl Vm {
 
     fn eval_expr(&mut self, expr: &Expr, env: &Rc<RefCell<Env>>) -> Result<Value, EvalControl> {
         self.tick()?;
-        match expr {
-            Expr::Literal(lit) => Ok(match lit {
+        match &expr.kind {
+            ExprKind::Literal(lit) => Ok(match lit {
                 Literal::Number(n) => Value::Number(*n),
                 Literal::Str(s) => {
                     self.charge_bytes(s.len())?;
@@ -804,8 +805,8 @@ impl Vm {
                 Literal::Bool(b) => Value::Bool(*b),
                 Literal::None => Value::None,
             }),
-            Expr::Ident(name) => Ok(env.borrow().get(name)?),
-            Expr::Template(parts) => {
+            ExprKind::Ident(name) => Ok(env.borrow().get(name)?),
+            ExprKind::Template(parts) => {
                 let mut out = String::new();
                 for p in parts {
                     let v = self.eval_expr(p, env)?;
@@ -815,7 +816,7 @@ impl Vm {
                 }
                 Ok(Value::Str(out))
             }
-            Expr::List(items) => {
+            ExprKind::List(items) => {
                 self.charge_bytes(items.len() * std::mem::size_of::<Value>())?;
                 let mut vals = Vec::with_capacity(items.len());
                 for it in items {
@@ -823,10 +824,11 @@ impl Vm {
                 }
                 Ok(Value::new_list(vals))
             }
-            Expr::Object(entries) => {
+            ExprKind::Object(entries) => {
                 self.charge_bytes(entries.len() * 64)?;
                 let mut map = BTreeMap::new();
                 for (k, v) in entries {
+                    let k = &k.text;
                     if is_blocked_prop(k) {
                         return Err(ClearCodeError::Runtime(format!(
                             "Property '{k}' is blocked in ClearCode sandbox"
@@ -837,13 +839,13 @@ impl Vm {
                 }
                 Ok(Value::new_object(map))
             }
-            Expr::Lambda { params, body } => Ok(Value::Function {
-                params: params.clone(),
+            ExprKind::Lambda { params, body } => Ok(Value::Function {
+                params: params.iter().map(|p| p.text.clone()).collect(),
                 body: body.clone(),
                 closure: Rc::clone(env),
                 is_lambda: true,
             }),
-            Expr::Unary { op, arg } => {
+            ExprKind::Unary { op, arg } => {
                 let v = self.eval_expr(arg, env)?;
                 match op.as_str() {
                     "!" => Ok(Value::Bool(!v.is_truthy())),
@@ -854,7 +856,7 @@ impl Vm {
                     _ => Err(ClearCodeError::Runtime(format!("Unknown unary op '{op}'")).into()),
                 }
             }
-            Expr::Binary { op, left, right } => {
+            ExprKind::Binary { op, left, right } => {
                 if op == "&&" {
                     let l = self.eval_expr(left, env)?;
                     return if l.is_truthy() { self.eval_expr(right, env) } else { Ok(l) };
@@ -919,24 +921,24 @@ impl Vm {
                     _ => Err(ClearCodeError::Runtime(format!("Unknown binary op '{op}'")).into()),
                 }
             }
-            Expr::Ternary { cond, consequent, alternate } => {
+            ExprKind::Ternary { cond, consequent, alternate } => {
                 if self.eval_expr(cond, env)?.is_truthy() {
                     self.eval_expr(consequent, env)
                 } else {
                     self.eval_expr(alternate, env)
                 }
             }
-            Expr::Assign { op, left, right } => self.eval_assign(op, left, right, env),
-            Expr::Member { object, prop, optional } => {
+            ExprKind::Assign { op, left, right } => self.eval_assign(op, left, right, env),
+            ExprKind::Member { object, prop, optional } => {
                 let obj = self.eval_expr(object, env)?;
-                Ok(self.eval_member(obj, prop, *optional)?)
+                Ok(self.eval_member(obj, &prop.text, *optional)?)
             }
-            Expr::Index { object, index } => {
+            ExprKind::Index { object, index } => {
                 let obj = self.eval_expr(object, env)?;
                 let idx = self.eval_expr(index, env)?;
                 Ok(self.eval_index(obj, idx)?)
             }
-            Expr::Call { callee, args } => {
+            ExprKind::Call { callee, args } => {
                 let fn_val = self.eval_expr(callee, env)?;
                 let mut eval_args = Vec::with_capacity(args.len());
                 for a in args {
@@ -944,8 +946,8 @@ impl Vm {
                 }
                 Ok(self.invoke(&fn_val, eval_args)?)
             }
-            Expr::OptionalChain { base, ops } => self.eval_optional_chain(base, ops, env),
-            Expr::Match { subject, arms } => {
+            ExprKind::OptionalChain { base, ops } => self.eval_optional_chain(base, ops, env),
+            ExprKind::Match { subject, arms } => {
                 let subj = self.eval_expr(subject, env)?;
                 for arm in arms {
                     let matched = match &arm.pattern {
@@ -993,13 +995,14 @@ impl Vm {
                 _ => Err(ClearCodeError::Runtime(format!("Invalid types for '{op}'"))),
             }
         };
-        match left {
-            Expr::Ident(name) => {
+        match &left.kind {
+            ExprKind::Ident(name) => {
                 let cur = if op == "=" { Value::None } else { env.borrow().get(name)? };
                 let next_val = apply(self, cur)?;
                 Ok(env.borrow_mut().set(name, next_val)?)
             }
-            Expr::Member { object, prop, .. } => {
+            ExprKind::Member { object, prop, .. } => {
+                let prop = &prop.text;
                 if is_blocked_prop(prop) {
                     return Err(ClearCodeError::Runtime(format!(
                         "Property '{prop}' is blocked in ClearCode sandbox"
@@ -1020,7 +1023,7 @@ impl Vm {
                     Err(ClearCodeError::Runtime("Cannot assign property on non-object".into()).into())
                 }
             }
-            Expr::Index { object, index } => {
+            ExprKind::Index { object, index } => {
                 let obj = self.eval_expr(object, env)?;
                 let idx = self.eval_expr(index, env)?;
                 match (obj, idx) {
@@ -1078,7 +1081,7 @@ impl Vm {
                     if *optional && matches!(cur, Value::None) {
                         return Ok(Value::None);
                     }
-                    cur = self.eval_member(cur, prop, *optional)?;
+                    cur = self.eval_member(cur, &prop.text, *optional)?;
                 }
                 ChainOp::Index(idx_expr) => {
                     let idx = self.eval_expr(idx_expr, env)?;
@@ -1546,7 +1549,7 @@ mod tests {
     fn unreachable_closure_cycles_are_freed_and_reachable_ones_kept() {
         let func = |env: &Rc<RefCell<Env>>| Value::Function {
             params: vec![],
-            body: LambdaBody::Expr(Box::new(Expr::Literal(Literal::None))),
+            body: LambdaBody::Expr(Box::new(Expr::new(ExprKind::Literal(Literal::None), Span::default()))),
             closure: Rc::clone(env),
             is_lambda: true,
         };

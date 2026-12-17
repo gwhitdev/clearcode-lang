@@ -1,12 +1,52 @@
-//! ClearCode AST definitions (v0.3)
+//! ClearCode AST definitions (v0.4)
+//!
+//! Every statement, expression and declared name carries a `Span`: byte offsets
+//! into the original source. Editors (the language server) map spans to lines
+//! and columns; the VM ignores them.
+
+/// A byte range `start..end` in the original source text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl Span {
+    pub fn new(start: usize, end: usize) -> Self {
+        Span { start, end }
+    }
+
+    /// The smallest span that covers both `self` and `other`.
+    pub fn to(self, other: Span) -> Span {
+        Span { start: self.start.min(other.start), end: self.end.max(other.end) }
+    }
+
+    pub fn contains(self, offset: usize) -> bool {
+        self.start <= offset && offset <= self.end
+    }
+}
+
+/// A name written in the source: a declared variable, function, parameter,
+/// loop item, object key or property name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Name {
+    pub text: String,
+    pub span: Span,
+}
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum Stmt {
-    LetDecl { name: String, init: Expr },
-    FnDecl { name: String, params: Vec<String>, body: Vec<Stmt> },
+pub struct Stmt {
+    pub kind: StmtKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum StmtKind {
+    LetDecl { name: Name, init: Expr },
+    FnDecl { name: Name, params: Vec<Name>, body: Vec<Stmt> },
     Return(Option<Expr>),
     If { test: Expr, consequent: Vec<Stmt>, alternate: Option<Vec<Stmt>> },
-    For { item: String, iterable: Expr, body: Vec<Stmt> },
+    For { item: Name, iterable: Expr, body: Vec<Stmt> },
     Expr(Expr),
 }
 
@@ -44,24 +84,37 @@ pub enum LambdaBody {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChainOp {
-    Member { prop: String, optional: bool },
+    Member { prop: Name, optional: bool },
     Index(Expr),
     Call(Vec<Expr>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum Expr {
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+impl Expr {
+    pub fn new(kind: ExprKind, span: Span) -> Self {
+        Expr { kind, span }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExprKind {
     Literal(Literal),
     Ident(String),
     Template(Vec<Expr>),
     List(Vec<Expr>),
-    Object(Vec<(String, Expr)>),
-    Lambda { params: Vec<String>, body: LambdaBody },
+    /// `{ key: value }`. Shorthand `{ key }` stores an `Ident` value with the key's span.
+    Object(Vec<(Name, Expr)>),
+    Lambda { params: Vec<Name>, body: LambdaBody },
     Unary { op: String, arg: Box<Expr> },
     Binary { op: String, left: Box<Expr>, right: Box<Expr> },
     Ternary { cond: Box<Expr>, consequent: Box<Expr>, alternate: Box<Expr> },
     Assign { op: String, left: Box<Expr>, right: Box<Expr> },
-    Member { object: Box<Expr>, prop: String, optional: bool },
+    Member { object: Box<Expr>, prop: Name, optional: bool },
     Index { object: Box<Expr>, index: Box<Expr> },
     Call { callee: Box<Expr>, args: Vec<Expr> },
     OptionalChain { base: Box<Expr>, ops: Vec<ChainOp> },
