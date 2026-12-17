@@ -1,0 +1,14 @@
+[package]
+name = "clearcode"
+version = "0.2.0"
+edition = "2021"
+description = "ClearCode (.clear): Plain-English, sandboxed, reactive programming language for ClearUI and ClearView"
+license = "MIT"
+
+[[bin]]
+name = "clearcode"
+path = "src/main.rs"
+
+[lib]
+name = "clearcode"
+path = "src/lib.rs"

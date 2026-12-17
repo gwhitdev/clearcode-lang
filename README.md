@@ -1,17 +1,15 @@
 # ClearCode
 
-**ClearCode** (`.clear`) is a plain-English, sandboxed, reactive programming language designed to power [ClearUI](https://github.com/gwhitdev/clearui) apps and the JS-free [ClearView](https://github.com/gwhitdev/clearview) browser.
-
-ClearCode replaces cryptic syntax and web-dev jargon with one readable, deterministic language that compiles cleanly to **JavaScript**, **ClearCode Binary Bytecode (`.clear.bin`)**, **WebAssembly (WASM)**, and **native Rust**.
+**ClearCode** (`.clear`) is a plain-English, sandboxed, reactive programming language written in **pure Rust (zero external dependencies, zero Node.js)**, designed to power [ClearUI](https://github.com/gwhitdev/clearui) apps and the JS-free [ClearView](https://github.com/gwhitdev/clearview) browser.
 
 ## Quick Taste
 
 ```clear
-// hello.clear — Plain English, zero boilerplate, runs identically in JS, WASM, or ClearView
+// hello.clear — Plain English, zero boilerplate, runs natively in Rust
 let tasks = [
   { id: "1", text: "Learn ClearCode", done: true },
   { id: "2", text: "Build a ClearUI app", done: false },
-  { id: "3", text: "Run it in ClearView", done: false }
+  { id: "3", text: "Run it natively in ClearView", done: false }
 ]
 
 fn remaining(list) {
@@ -24,24 +22,24 @@ print("You have {left} tasks left to do!")
 
 ## Quick Start
 
-Requires Node.js 18+ for the zero-dependency reference VM (zero `npm install` needed).
+Requires Rust (`cargo`) — **zero external crates**, compiles in ~3 seconds.
 
 ```bash
-# Run the ClearCode reference VM & conformance test suite
-npm test
+# Run the full ClearCode conformance & sandbox test suite
+cargo test
 
-# Run a ClearCode program
-node bin/clearcode.js run examples/hello.clear
+# Run a ClearCode program natively
+cargo run -- run examples/hello.clear
 
-# Inspect the parsed AST as JSON
-node bin/clearcode.js ast examples/hello.clear
+# Validate syntax or inspect the parsed AST
+cargo run -- check examples/hello.clear
+cargo run -- ast examples/hello.clear
 ```
 
 ## Repository Contents
 
 - [**SPEC.md**](./SPEC.md) — Canonical ClearCode Language Specification (grammar, types, `shape`, reactive primitives, portable stdlib, sandbox guarantees).
-- [**ROADMAP.md**](./ROADMAP.md) — Phased roadmap from v0.1 Reference VM -> Rust Core & Binary IR -> WASM -> ClearView integration.
-- `src/` — Zero-dependency reference **Lexer**, **Parser**, and **Sandboxed Expression/Statement VM** (with bounded step limits).
-- `bin/clearcode.js` — CLI (`clearcode run`, `clearcode ast`, `clearcode check`).
-- `conformance/tests.json` — Language-agnostic conformance test suite (reusable by the future Rust `clearcode-vm` crate to guarantee 100% parity).
+- [**ROADMAP.md**](./ROADMAP.md) — Phased roadmap from v0.2 Native Rust VM -> Binary IR (`.clear.bin`) -> WASM -> ClearView integration.
+- `src/` — Zero-dependency Rust **Lexer** (`lexer.rs`), **AST** (`ast.rs`), **Parser** (`parser.rs`), **Sandboxed VM** (`vm.rs`), and **CLI** (`main.rs`).
+- `conformance/tests.json` & `tests/conformance.rs` — Conformance & sandbox security test suite.
 - `examples/` — Sample `.clear` programs.

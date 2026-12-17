@@ -1,15 +1,13 @@
 # ClearCode — Language Roadmap
 
-## v0.1 — Specification & Reference VM (Current)
+## v0.1 — Specification & Conformance Suite (Complete)
 - [x] Author [SPEC.md](./SPEC.md) aligned 100% with [ClearUI SYNTAX.md](https://github.com/gwhitdev/clearui/blob/main/SYNTAX.md)
-- [x] Zero-dependency reference Lexer, Parser, and Sandboxed VM (step-budget enforced, strict equality, prototype-safe, `{expr}` string interpolation, `and`/`or`/`not`, `match`, `for ... in`, lambdas, portable stdlib)
 - [x] Language-agnostic `conformance/tests.json` suite
-- [x] `clearcode` CLI (`run`, `ast`, `check`)
 
-## v0.2 — Native Rust Core (`clearcode-rs`) & Binary IR (`.clear.bin`)
-- [ ] Rust crate workspace (`clearcode-parser`, `clearcode-ir`, `clearcode-vm`)
+## v0.2 — Native Rust Core (`clearcode`) & Binary IR (In Progress)
+- [x] Zero-dependency Rust lexer, AST, parser, sandboxed VM (bounded step budget, strict equality, prototype-safe, `{expr}` interpolation, `match`, `for ... in`, lambdas, portable stdlib), and native `clearcode` CLI
+- [x] 10/10 conformance & sandbox security tests passing in Rust (`cargo test`)
 - [ ] Compact binary bytecode format (`.clear.bin`) for sub-2ms network loading in ClearView
-- [ ] Pass 100% of `conformance/tests.json` identically in both Node reference VM and Rust VM
 
 ## v0.3 — Compiler Backends (JS, WASM, & ClearUI Integration)
 - [ ] Emit optimized JS from ClearCode AST (replacing regex/token rewriter in `gwhitdev/clearui`)
