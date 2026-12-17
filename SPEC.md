@@ -150,10 +150,11 @@ Every ClearCode VM (JS, Rust, WASM) implements this exact minimal standard libra
 Every compliant ClearCode VM **must** enforce:
 1. **Step Budget** (`maxSteps`, default `100_000`, size-weighted for large allocations): Aborts infinite loops deterministically with `ClearCodeLimitError`.
 2. **Call-Depth Limit** (`maxCallDepth`, default `64`): Prevents native stack overflow from deep recursion.
-3. **Memory / Byte Budget** (`maxBytes`, default `16 MiB`): Prevents string/list allocation bombs from exhausting host RAM.
+3. **Memory / Byte Budget** (`maxBytes`, default `16 MiB`): Prevents string/list allocation bombs from exhausting host RAM. Converting a value to a string (interpolation, `str`, `print`, `+`, `join`) stops with `ClearCodeLimitError` as soon as the text would exceed the remaining budget, so lists that share sub-lists cannot expand exponentially.
 4. **Cycle-Safe Printing & Equality**: Self-referencing lists/objects format as `[Circular]` / `{Circular}` and compare safely without overflowing the native stack.
-5. **Capability-Gated I/O**: `print(v)` is disabled by default unless `allowPrint` is explicitly granted by the host.
-6. **Strict Equality & No Prototype Traversal**: `==` never coerces `"0" == false` or `"" == 0`, and `__proto__`, `constructor`, `prototype` are blocked.
+5. **Nesting Limit** (fixed at `256`, not configurable): Source whose blocks or expressions nest deeper than 256 levels is rejected with a `SyntaxError` before it runs. Nesting counts parentheses, lists, objects, blocks, `else if` links, lambdas, call arguments, unary prefixes, assignment chains, string interpolation, and each operator in a chain such as `1 + 1 + 1`.
+6. **Capability-Gated I/O**: `print(v)` is disabled by default unless `allowPrint` is explicitly granted by the host.
+7. **Strict Equality & No Prototype Traversal**: `==` never coerces `"0" == false` or `"" == 0`, and `__proto__`, `constructor`, `prototype` are blocked.
 
 ---
 

@@ -154,6 +154,11 @@ impl<'a> JsonParser<'a> {
 
 #[test]
 fn run_json_conformance_suite() {
+    // Cases nest up to 200 levels deep; see `test_stack_size`.
+    on_test_stack(run_json_conformance_cases);
+}
+
+fn run_json_conformance_cases() {
     let raw = fs::read_to_string("conformance/tests.json").unwrap();
     let mut parser = JsonParser { bytes: raw.as_bytes(), pos: 0 };
     let root = parser.parse_val();
@@ -166,6 +171,21 @@ fn run_json_conformance_suite() {
     for case in cases {
         let name = case.get("name").unwrap().as_str();
         let code = case.get("code").unwrap().as_str();
+        // Error-path cases: `expect_error` is a prefix of the error's display text.
+        if let Some(want) = case.get("expect_error") {
+            let want = want.as_str();
+            match evaluate(code, EvalOptions::default()) {
+                Err(e) => assert!(
+                    e.to_string().starts_with(want),
+                    "Conformance case '{name}': expected error starting with '{want}', got '{e}'"
+                ),
+                Ok(res) => panic!(
+                    "Conformance case '{name}': expected error '{want}', got value {:?}",
+                    res.value
+                ),
+            }
+            continue;
+        }
         let expected = case.get("expect").unwrap().to_clearcode_value();
         let res = evaluate(code, EvalOptions::default())
             .unwrap_or_else(|e| panic!("Conformance case '{name}' failed with error: {e}"));
@@ -331,4 +351,81 @@ fn example_hello_clear_runs_natively_with_print_capability() {
     )
     .unwrap();
     assert_eq!(res.output, vec!["You have 2 tasks left to do!".to_string()]);
+}
+
+// ---------------------------------------------------------------------------
+// Nesting depth: untrusted source must never overflow the native stack
+// ---------------------------------------------------------------------------
+
+/// Deeply nested shapes, as functions of the nesting level `n`.
+fn nested_programs(n: usize) -> Vec<(&'static str, String)> {
+    let mut compounding = "1".to_string();
+    for _ in 0..n / 5 {
+        // Each level adds a parenthesis plus 4 operators on top of the left operand.
+        compounding = format!("({compounding} + 1 + 1 + 1 + 1)");
+    }
+    vec![
+        ("parens", format!("{}1{}", "(".repeat(n), ")".repeat(n))),
+        ("lists", format!("{}{}", "[".repeat(n), "]".repeat(n))),
+        ("unary minus", format!("{}1", "-".repeat(n))),
+        ("not", format!("{}true", "not ".repeat(n))),
+        ("operator chain", format!("1{}", " + 1".repeat(n))),
+        ("or chain", format!("false{}", " or false".repeat(n))),
+        ("compounding chains", compounding),
+        ("assignment chain", format!("let a = 1\na{}", " = a".repeat(n))),
+        ("lambdas", format!("{}1", "x => ".repeat(n))),
+        ("calls", format!("{}1{}", "abs(".repeat(n), ")".repeat(n))),
+        ("blocks", format!("{}1{}", "if true {\n".repeat(n), "\n}".repeat(n))),
+        (
+            "else if chain",
+            format!("if false {{ 1 }}{} else {{ 2 }}", " else if false { 1 }".repeat(n)),
+        ),
+        (
+            "interpolation",
+            format!("let x = 1\n\"{{{}x{}}}\"", "(".repeat(n), ")".repeat(n)),
+        ),
+    ]
+}
+
+/// 1 MiB (the Windows main-thread default) in release builds. Unoptimised
+/// debug frames are ~20x larger (~20 KiB per nesting level, ~5 MiB at
+/// `MAX_NESTING_DEPTH`), so debug builds get 16 MiB.
+fn test_stack_size() -> usize {
+    let mib = if cfg!(debug_assertions) { 16 } else { 1 };
+    mib * 1024 * 1024
+}
+
+/// Run `f` on a thread with `test_stack_size()`. A stack overflow aborts the
+/// whole test process, so returning at all means no crash.
+fn on_test_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::Builder::new()
+        .stack_size(test_stack_size())
+        .spawn(f)
+        .unwrap()
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e))
+}
+
+fn eval_on_small_stack(src: String) -> Result<(), ClearCodeError> {
+    on_test_stack(move || evaluate(&src, EvalOptions::default()).map(|_| ()))
+}
+
+#[test]
+fn deep_nesting_within_limit_runs_on_small_stack() {
+    let n = clearcode::parser::MAX_NESTING_DEPTH - 8;
+    for (name, src) in nested_programs(n) {
+        if let Err(e) = eval_on_small_stack(src) {
+            panic!("{name}: nesting {n} should be allowed, got {e}");
+        }
+    }
+}
+
+#[test]
+fn excessive_nesting_is_syntax_error_not_stack_overflow() {
+    for (name, src) in nested_programs(20_000) {
+        match eval_on_small_stack(src) {
+            Err(ClearCodeError::Syntax(msg)) if msg.contains("Nesting too deep") => {}
+            other => panic!("{name}: expected nesting syntax error, got {other:?}"),
+        }
+    }
 }

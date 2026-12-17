@@ -13,15 +13,24 @@ use std::collections::HashSet;
 use crate::ast::*;
 use crate::lexer::{tokenize, tokenize_at, Token, TokenKind};
 
+/// Maximum nesting depth of blocks and expressions (parentheses, lists, operator
+/// chains, unary prefixes, nested string interpolation). The parser, the VM and
+/// `Drop` of the AST all recurse once per level, so untrusted source must not be
+/// able to nest without limit: 50,000 `(` used to overflow the native stack.
+/// At this limit a release build fits in a 1 MiB stack; an unoptimised debug
+/// build needs about 5 MiB.
+pub const MAX_NESTING_DEPTH: usize = 256;
+
 pub fn parse(source: &str) -> Result<Vec<Stmt>, String> {
     let tokens = tokenize(source)?;
-    let mut parser = Parser { tokens, pos: 0 };
+    let mut parser = Parser { tokens, pos: 0, depth: 0, peak: 0 };
     parser.parse_program()
 }
 
-fn parse_single_expr_at(source: &str, line: usize, col: usize) -> Result<Expr, String> {
+fn parse_single_expr_at(source: &str, line: usize, col: usize, depth: usize) -> Result<Expr, String> {
     let tokens = tokenize_at(source, line, col)?;
-    let mut parser = Parser { tokens, pos: 0 };
+    let mut parser = Parser { tokens, pos: 0, depth, peak: depth };
+    parser.enter()?;
     parser.skip_newlines();
     if parser.at_eof() {
         return Err(format!("Empty string interpolation at {line}:{col}"));
@@ -41,9 +50,28 @@ fn parse_single_expr_at(source: &str, line: usize, col: usize) -> Result<Expr, S
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
+    depth: usize,
+    /// Deepest `depth` reached so far; used to measure the height of a left
+    /// operand so that operator chains count it (see `begin_chain`).
+    peak: usize,
 }
 
 impl Parser {
+    /// Count one level of nesting. Callers save `self.depth` first and restore it
+    /// when the nested construct is complete; on error the whole parse aborts.
+    fn enter(&mut self) -> Result<(), String> {
+        self.depth += 1;
+        self.peak = self.peak.max(self.depth);
+        if self.depth > MAX_NESTING_DEPTH {
+            let t = self.peek(0);
+            return Err(format!(
+                "Nesting too deep (max {MAX_NESTING_DEPTH}) at {}:{}",
+                t.line, t.col
+            ));
+        }
+        Ok(())
+    }
+
     fn peek(&self, offset: usize) -> &Token {
         self.tokens
             .get(self.pos + offset)
@@ -145,7 +173,29 @@ impl Parser {
         Ok(stmts)
     }
 
+    /// Start a left-associative operator chain. Returns `(start, outer_peak)`.
+    /// Each operator adds one tree level on top of the tallest operand so far,
+    /// so after every operand `depth` is raised to the measured `peak`.
+    fn begin_chain(&mut self) -> (usize, usize) {
+        let outer_peak = self.peak;
+        self.peak = self.depth;
+        (self.depth, outer_peak)
+    }
+
+    fn end_chain(&mut self, (start, outer_peak): (usize, usize)) {
+        self.peak = self.peak.max(outer_peak);
+        self.depth = start;
+    }
+
     fn parse_block(&mut self) -> Result<Vec<Stmt>, String> {
+        let saved = self.depth;
+        self.enter()?;
+        let stmts = self.parse_block_inner()?;
+        self.depth = saved;
+        Ok(stmts)
+    }
+
+    fn parse_block_inner(&mut self) -> Result<Vec<Stmt>, String> {
         self.skip_newlines();
         self.expect_punct('{')?;
         let mut stmts = Vec::new();
@@ -217,7 +267,12 @@ impl Parser {
                 self.pos += look + 1;
                 self.skip_newlines();
                 if self.at_kw("if") {
-                    Some(vec![self.parse_stmt()?])
+                    // `else if` chains nest one `If` per link; count each link.
+                    let saved = self.depth;
+                    self.enter()?;
+                    let stmt = self.parse_stmt()?;
+                    self.depth = saved;
+                    Some(vec![stmt])
                 } else {
                     Some(self.parse_block()?)
                 }
@@ -240,7 +295,11 @@ impl Parser {
     }
 
     fn parse_expr(&mut self) -> Result<Expr, String> {
-        self.parse_assignment()
+        let saved = self.depth;
+        self.enter()?;
+        let expr = self.parse_assignment()?;
+        self.depth = saved;
+        Ok(expr)
     }
 
     fn parse_assignment(&mut self) -> Result<Expr, String> {
@@ -262,7 +321,10 @@ impl Parser {
 
         if let Some(op) = op {
             self.skip_newlines();
+            let saved = self.depth;
+            self.enter()?;
             let right = self.parse_assignment()?;
+            self.depth = saved;
             return Ok(Expr::Assign {
                 op,
                 left: Box::new(left),
@@ -292,47 +354,62 @@ impl Parser {
     }
 
     fn parse_nullish(&mut self) -> Result<Expr, String> {
+        let chain = self.begin_chain();
         let mut left = self.parse_or()?;
+        self.depth = self.peak;
         while self.at_op("??") {
             self.next();
             self.skip_newlines();
+            self.enter()?;
             let right = self.parse_or()?;
             left = Expr::Binary {
                 op: "??".into(),
                 left: Box::new(left),
                 right: Box::new(right),
             };
+            self.depth = self.peak;
         }
+        self.end_chain(chain);
         Ok(left)
     }
 
     fn parse_or(&mut self) -> Result<Expr, String> {
+        let chain = self.begin_chain();
         let mut left = self.parse_and()?;
+        self.depth = self.peak;
         while self.at_op("||") || self.at_kw("or") {
             self.next();
             self.skip_newlines();
+            self.enter()?;
             let right = self.parse_and()?;
             left = Expr::Binary {
                 op: "||".into(),
                 left: Box::new(left),
                 right: Box::new(right),
             };
+            self.depth = self.peak;
         }
+        self.end_chain(chain);
         Ok(left)
     }
 
     fn parse_and(&mut self) -> Result<Expr, String> {
+        let chain = self.begin_chain();
         let mut left = self.parse_not()?;
+        self.depth = self.peak;
         while self.at_op("&&") || self.at_kw("and") {
             self.next();
             self.skip_newlines();
+            self.enter()?;
             let right = self.parse_not()?;
             left = Expr::Binary {
                 op: "&&".into(),
                 left: Box::new(left),
                 right: Box::new(right),
             };
+            self.depth = self.peak;
         }
+        self.end_chain(chain);
         Ok(left)
     }
 
@@ -340,30 +417,38 @@ impl Parser {
     fn parse_not(&mut self) -> Result<Expr, String> {
         if self.at_kw("not") {
             self.next();
-            return Ok(Expr::Unary {
-                op: "!".into(),
-                arg: Box::new(self.parse_not()?),
-            });
+            let saved = self.depth;
+            self.enter()?;
+            let arg = self.parse_not()?;
+            self.depth = saved;
+            return Ok(Expr::Unary { op: "!".into(), arg: Box::new(arg) });
         }
         self.parse_equality()
     }
 
     fn parse_equality(&mut self) -> Result<Expr, String> {
+        let chain = self.begin_chain();
         let mut left = self.parse_comparison()?;
+        self.depth = self.peak;
         while self.at_op("==") || self.at_op("!=") {
             let op = match self.next().kind {
                 TokenKind::Op(s) => s,
                 _ => unreachable!(),
             };
             self.skip_newlines();
+            self.enter()?;
             let right = self.parse_comparison()?;
             left = Expr::Binary { op, left: Box::new(left), right: Box::new(right) };
+            self.depth = self.peak;
         }
+        self.end_chain(chain);
         Ok(left)
     }
 
     fn parse_comparison(&mut self) -> Result<Expr, String> {
+        let chain = self.begin_chain();
         let mut left = self.parse_additive()?;
+        self.depth = self.peak;
         loop {
             let op = if self.at_punct('<') {
                 self.next();
@@ -381,50 +466,67 @@ impl Parser {
                 break;
             };
             self.skip_newlines();
+            self.enter()?;
             let right = self.parse_additive()?;
             left = Expr::Binary { op, left: Box::new(left), right: Box::new(right) };
+            self.depth = self.peak;
         }
+        self.end_chain(chain);
         Ok(left)
     }
 
     fn parse_additive(&mut self) -> Result<Expr, String> {
+        let chain = self.begin_chain();
         let mut left = self.parse_multiplicative()?;
+        self.depth = self.peak;
         while self.at_punct('+') || self.at_punct('-') {
             let op = match self.next().kind {
                 TokenKind::Punct(c) => c.to_string(),
                 _ => unreachable!(),
             };
             self.skip_newlines();
+            self.enter()?;
             let right = self.parse_multiplicative()?;
             left = Expr::Binary { op, left: Box::new(left), right: Box::new(right) };
+            self.depth = self.peak;
         }
+        self.end_chain(chain);
         Ok(left)
     }
 
     fn parse_multiplicative(&mut self) -> Result<Expr, String> {
+        let chain = self.begin_chain();
         let mut left = self.parse_unary()?;
+        self.depth = self.peak;
         while self.at_punct('*') || self.at_punct('/') || self.at_punct('%') {
             let op = match self.next().kind {
                 TokenKind::Punct(c) => c.to_string(),
                 _ => unreachable!(),
             };
             self.skip_newlines();
+            self.enter()?;
             let right = self.parse_unary()?;
             left = Expr::Binary { op, left: Box::new(left), right: Box::new(right) };
+            self.depth = self.peak;
         }
+        self.end_chain(chain);
         Ok(left)
     }
 
     fn parse_unary(&mut self) -> Result<Expr, String> {
-        if self.at_punct('!') {
-            self.next();
-            return Ok(Expr::Unary { op: "!".into(), arg: Box::new(self.parse_unary()?) });
-        }
-        if self.at_punct('-') {
-            self.next();
-            return Ok(Expr::Unary { op: "-".into(), arg: Box::new(self.parse_unary()?) });
-        }
-        self.parse_postfix()
+        let op = if self.at_punct('!') {
+            "!"
+        } else if self.at_punct('-') {
+            "-"
+        } else {
+            return self.parse_postfix();
+        };
+        self.next();
+        let saved = self.depth;
+        self.enter()?;
+        let arg = self.parse_unary()?;
+        self.depth = saved;
+        Ok(Expr::Unary { op: op.into(), arg: Box::new(arg) })
     }
 
     fn parse_postfix(&mut self) -> Result<Expr, String> {
@@ -572,7 +674,7 @@ impl Parser {
                         expr_col += 1;
                     }
                 }
-                let expr = parse_single_expr_at(&inner, expr_line, expr_col)?;
+                let expr = parse_single_expr_at(&inner, expr_line, expr_col, self.depth)?;
                 parts.push(expr);
                 i = k;
             } else {

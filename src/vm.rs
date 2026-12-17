@@ -2,7 +2,7 @@
 //!
 //! Enforces SPEC.md guarantees:
 //!   - Bounded step budget (`max_steps`, default 100_000) with size-weighted charging
-//!   - Bounded call depth (`max_call_depth`, default 128) preventing native stack overflow
+//!   - Bounded call depth (`max_call_depth`, default 64) preventing native stack overflow
 //!   - Bounded memory budget (`max_bytes`, default 16 MiB) preventing host OOM
 //!   - Cycle-safe `==` equality and `format_display` (no crash on self-referencing lists/objects)
 //!   - Capability-gated `print` (`allow_print`, default `false`)
@@ -138,44 +138,71 @@ impl Value {
     }
 
     pub fn format_display(&self) -> String {
+        let mut out = String::new();
         let mut seen = HashSet::new();
-        self.format_display_inner(&mut seen)
+        self.write_display(&mut out, &mut seen, usize::MAX);
+        out
     }
 
-    fn format_display_inner(&self, seen: &mut HashSet<usize>) -> String {
+    /// Render into `out`, stopping as soon as `out` grows past `limit` bytes.
+    /// Returns `false` if the limit was exceeded. Every list/object visited
+    /// appends at least two bytes, so the work done is bounded by `limit`
+    /// even for values that share sub-lists (DAGs) and would expand exponentially.
+    fn write_display(&self, out: &mut String, seen: &mut HashSet<usize>, limit: usize) -> bool {
         match self {
-            Value::None => "none".into(),
-            Value::Bool(b) => b.to_string(),
-            Value::Number(n) => format_js_number(*n),
-            Value::Str(s) => s.clone(),
+            Value::None => out.push_str("none"),
+            Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Value::Number(n) => out.push_str(&format_js_number(*n)),
+            Value::Str(s) => {
+                if out.len().saturating_add(s.len()) > limit {
+                    return false;
+                }
+                out.push_str(s);
+            }
             Value::List(items) => {
                 let ptr = Rc::as_ptr(items) as usize;
                 if !seen.insert(ptr) {
-                    return "[Circular]".into();
+                    out.push_str("[Circular]");
+                    return out.len() <= limit;
                 }
-                let parts: Vec<String> = items
-                    .borrow()
-                    .iter()
-                    .map(|v| v.format_display_inner(seen))
-                    .collect();
+                out.push('[');
+                for (i, v) in items.borrow().iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    if out.len() > limit || !v.write_display(out, seen, limit) {
+                        return false;
+                    }
+                }
+                out.push(']');
                 seen.remove(&ptr);
-                format!("[{}]", parts.join(", "))
             }
             Value::Object(map) => {
                 let ptr = Rc::as_ptr(map) as usize;
                 if !seen.insert(ptr) {
-                    return "{Circular}".into();
+                    out.push_str("{Circular}");
+                    return out.len() <= limit;
                 }
-                let parts: Vec<String> = map
-                    .borrow()
-                    .iter()
-                    .map(|(k, v)| format!("{k}: {}", v.format_display_inner(seen)))
-                    .collect();
+                out.push_str("{ ");
+                for (i, (k, v)) in map.borrow().iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    if out.len().saturating_add(k.len()) > limit {
+                        return false;
+                    }
+                    out.push_str(k);
+                    out.push_str(": ");
+                    if !v.write_display(out, seen, limit) {
+                        return false;
+                    }
+                }
+                out.push_str(" }");
                 seen.remove(&ptr);
-                format!("{{ {} }}", parts.join(", "))
             }
-            Value::Function { .. } | Value::NativeFn(_) | Value::BoundMethod { .. } => "<fn>".into(),
+            Value::Function { .. } | Value::NativeFn(_) | Value::BoundMethod { .. } => out.push_str("<fn>"),
         }
+        out.len() <= limit
     }
 }
 
@@ -346,6 +373,27 @@ impl Vm {
         Ok(())
     }
 
+    /// Render a value for string conversion without exceeding the remaining
+    /// byte budget. Unbounded `format_display` on a shared-structure list
+    /// (`a = [a, a]` repeated) would expand exponentially before any charge.
+    fn display(&self, v: &Value) -> Result<String, ClearCodeError> {
+        let limit = self.max_bytes.saturating_sub(self.allocated_bytes);
+        let mut out = String::new();
+        let mut seen = HashSet::new();
+        if v.write_display(&mut out, &mut seen, limit) {
+            Ok(out)
+        } else {
+            Err(ClearCodeError::MemoryLimitExceeded(self.max_bytes))
+        }
+    }
+
+    fn display_arg(&self, args: &[Value], idx: usize) -> Result<String, ClearCodeError> {
+        match args.get(idx) {
+            Some(v) => self.display(v),
+            None => Ok(String::new()),
+        }
+    }
+
     fn charge_bytes(&mut self, bytes: usize) -> Result<(), ClearCodeError> {
         self.allocated_bytes = self.allocated_bytes.saturating_add(bytes);
         if self.allocated_bytes > self.max_bytes {
@@ -507,7 +555,8 @@ impl Vm {
             Expr::Template(parts) => {
                 let mut out = String::new();
                 for p in parts {
-                    let s = self.eval_expr(p, env)?.format_display();
+                    let v = self.eval_expr(p, env)?;
+                    let s = self.display(&v)?;
                     self.charge_bytes(s.len())?;
                     out.push_str(&s);
                 }
@@ -573,12 +622,12 @@ impl Vm {
                     "+" => match (l, r) {
                         (Value::Number(a), Value::Number(b)) => Ok(Value::Number(a + b)),
                         (Value::Str(a), b) => {
-                            let bs = b.format_display();
+                            let bs = self.display(&b)?;
                             self.charge_bytes(a.len().saturating_add(bs.len()))?;
                             Ok(Value::Str(format!("{a}{bs}")))
                         }
                         (a, Value::Str(b)) => {
-                            let a_str = a.format_display();
+                            let a_str = self.display(&a)?;
                             self.charge_bytes(a_str.len().saturating_add(b.len()))?;
                             Ok(Value::Str(format!("{a_str}{b}")))
                         }
@@ -684,7 +733,7 @@ impl Vm {
                     _ => unreachable!(),
                 },
                 (Value::Str(a), b) if op == "+=" => {
-                    let bs = b.format_display();
+                    let bs = vm.display(b)?;
                     vm.charge_bytes(a.len().saturating_add(bs.len()))?;
                     Ok(Value::Str(format!("{a}{bs}")))
                 }
@@ -835,7 +884,11 @@ impl Vm {
                         "Capability 'print' is not granted in this sandbox".into(),
                     ));
                 }
-                let line = args.iter().map(|v| v.format_display()).collect::<Vec<_>>().join(" ");
+                let mut parts = Vec::with_capacity(args.len());
+                for v in &args {
+                    parts.push(self.display(v)?);
+                }
+                let line = parts.join(" ");
                 self.charge_bytes(line.len())?;
                 if self.print_to_stdout {
                     println!("{line}");
@@ -844,7 +897,7 @@ impl Vm {
                 Ok(Value::None)
             }
             "str" => {
-                let s = args.first().map(|v| v.format_display()).unwrap_or_default();
+                let s = self.display_arg(&args, 0)?;
                 self.charge_bytes(s.len())?;
                 Ok(Value::Str(s))
             }
@@ -932,19 +985,19 @@ impl Vm {
                     Ok(Value::Str(out))
                 }
                 "includes" => {
-                    let needle = args.first().map(|v| v.format_display()).unwrap_or_default();
+                    let needle = self.display_arg(&args, 0)?;
                     Ok(Value::Bool(s.contains(&needle)))
                 }
                 "startsWith" => {
-                    let needle = args.first().map(|v| v.format_display()).unwrap_or_default();
+                    let needle = self.display_arg(&args, 0)?;
                     Ok(Value::Bool(s.starts_with(&needle)))
                 }
                 "endsWith" => {
-                    let needle = args.first().map(|v| v.format_display()).unwrap_or_default();
+                    let needle = self.display_arg(&args, 0)?;
                     Ok(Value::Bool(s.ends_with(&needle)))
                 }
                 "split" => {
-                    let sep = args.first().map(|v| v.format_display()).unwrap_or_default();
+                    let sep = self.display_arg(&args, 0)?;
                     let parts: Vec<Value> = if sep.is_empty() {
                         // JS parity: "ab".split("") -> ["a", "b"]
                         s.chars().map(|c| Value::Str(c.to_string())).collect()
@@ -955,8 +1008,8 @@ impl Vm {
                     Ok(Value::List(Rc::new(RefCell::new(parts))))
                 }
                 "replace" => {
-                    let a = args.first().map(|v| v.format_display()).unwrap_or_default();
-                    let b = args.get(1).map(|v| v.format_display()).unwrap_or_default();
+                    let a = self.display_arg(&args, 0)?;
+                    let b = self.display_arg(&args, 1)?;
                     let est = if a.is_empty() {
                         s.len().saturating_add(b.len().saturating_mul(s.chars().count() + 1))
                     } else {
@@ -1045,7 +1098,10 @@ impl Vm {
                     Ok(Value::Number(list_rc.borrow().len() as f64))
                 }
                 "join" => {
-                    let sep = args.first().map(|v| v.format_display()).unwrap_or_else(|| ",".into());
+                    let sep = match args.first() {
+                        Some(v) => self.display(v)?,
+                        None => ",".into(),
+                    };
                     let mut out = String::new();
                     let borrowed = list_rc.borrow();
                     for (i, v) in borrowed.iter().enumerate() {
@@ -1053,7 +1109,7 @@ impl Vm {
                             self.charge_bytes(sep.len())?;
                             out.push_str(&sep);
                         }
-                        let part = v.format_display();
+                        let part = self.display(v)?;
                         self.charge_bytes(part.len())?;
                         out.push_str(&part);
                     }
