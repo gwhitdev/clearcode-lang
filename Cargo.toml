@@ -12,3 +12,8 @@ path = "src/main.rs"
 [lib]
 name = "clearcode"
 path = "src/lib.rs"
+
+# The core crate (this package) has no dependencies. The language server is a
+# separate crate in `lsp/` so that its dependencies stay out of the language.
+[workspace]
+members = [".", "lsp"]

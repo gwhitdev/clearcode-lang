@@ -36,6 +36,9 @@ pub struct Symbol {
     /// Text for hover, e.g. `fn greet(name, greeting)` or `let total`.
     pub detail: String,
     pub scope: usize,
+    /// Parameter names when the symbol is a function: `fn f(a, b)` or
+    /// `let f = (a, b) => ...`. Built-ins use the standard-library table.
+    pub params: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -44,6 +47,9 @@ pub struct Reference {
     pub span: Span,
     pub symbol: usize,
     pub is_decl: bool,
+    /// A use written as object shorthand `{ name }`, which is also the key.
+    /// Renaming it must keep the key: `{ name: newName }`.
+    pub is_shorthand: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -318,7 +324,7 @@ impl Analyzer {
     }
 
     fn new_symbol(&mut self, name: &str, kind: SymbolKind, decl: Option<Span>, detail: String, scope: usize) -> usize {
-        self.out.symbols.push(Symbol { name: name.to_string(), kind, decl, detail, scope });
+        self.out.symbols.push(Symbol { name: name.to_string(), kind, decl, detail, scope, params: None });
         self.out.symbols.len() - 1
     }
 
@@ -341,7 +347,7 @@ impl Analyzer {
             None => self.new_symbol(&name.text, kind, Some(name.span), detail, scope),
         };
         self.out.scopes[scope].entries.push((sym, visible_from));
-        self.out.references.push(Reference { span: name.span, symbol: sym, is_decl: true });
+        self.out.references.push(Reference { span: name.span, symbol: sym, is_decl: true, is_shorthand: false });
         sym
     }
 
@@ -369,10 +375,15 @@ impl Analyzer {
     }
 
     fn use_name(&mut self, name: &str, span: Span, is_assignment: bool) {
+        self.use_name_as(name, span, is_assignment, false)
+    }
+
+    fn use_name_as(&mut self, name: &str, span: Span, is_assignment: bool, is_shorthand: bool) {
+        let reference = |symbol| Reference { span, symbol, is_decl: false, is_shorthand };
         match self.lookup(name) {
-            Some((sym, false)) => self.out.references.push(Reference { span, symbol: sym, is_decl: false }),
+            Some((sym, false)) => self.out.references.push(reference(sym)),
             Some((sym, true)) => {
-                self.out.references.push(Reference { span, symbol: sym, is_decl: false });
+                self.out.references.push(reference(sym));
                 self.warn(span, "use-before-declaration", format!("'{name}' is used before it is declared"));
             }
             None if is_assignment => self.warn(
@@ -392,13 +403,24 @@ impl Analyzer {
         let depth = self.stack.len() - 1;
         for stmt in stmts {
             match &stmt.kind {
-                StmtKind::LetDecl { name, .. } => {
-                    self.declare(name, SymbolKind::Variable, format!("let {}", name.text), stmt.span.end);
+                StmtKind::LetDecl { name, init } => {
+                    let sym = self.declare(name, SymbolKind::Variable, format!("let {}", name.text), stmt.span.end);
+                    if let ExprKind::Lambda { params, .. } = &init.kind {
+                        let params: Vec<String> = params.iter().map(|p| p.text.clone()).collect();
+                        let s = &mut self.out.symbols[sym];
+                        if s.decl == Some(name.span) {
+                            s.detail = format!("let {} = ({}) => ...", name.text, params.join(", "));
+                            s.params = Some(params);
+                        }
+                    }
                 }
                 StmtKind::FnDecl { name, params, .. } => {
-                    let params: Vec<&str> = params.iter().map(|p| p.text.as_str()).collect();
+                    let params: Vec<String> = params.iter().map(|p| p.text.clone()).collect();
                     let detail = format!("fn {}({})", name.text, params.join(", "));
-                    self.declare(name, SymbolKind::Function, detail, stmt.span.end);
+                    let sym = self.declare(name, SymbolKind::Function, detail, stmt.span.end);
+                    if self.out.symbols[sym].decl == Some(name.span) {
+                        self.out.symbols[sym].params = Some(params);
+                    }
                 }
                 _ => {}
             }
@@ -467,7 +489,17 @@ impl Analyzer {
             ExprKind::Literal(_) => {}
             ExprKind::Ident(name) => self.use_name(name, e.span, false),
             ExprKind::Template(parts) | ExprKind::List(parts) => parts.iter().for_each(|p| self.expr(p)),
-            ExprKind::Object(entries) => entries.iter().for_each(|(_, v)| self.expr(v)),
+            ExprKind::Object(entries) => {
+                for (key, value) in entries {
+                    match &value.kind {
+                        // Shorthand `{ name }`: the value is the key itself.
+                        ExprKind::Ident(name) if value.span == key.span => {
+                            self.use_name_as(name, value.span, false, true)
+                        }
+                        _ => self.expr(value),
+                    }
+                }
+            }
             ExprKind::Lambda { params, body } => self.function(e.span, params, body),
             ExprKind::Unary { arg, .. } => self.expr(arg),
             ExprKind::Binary { left, right, .. } => {
