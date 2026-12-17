@@ -2,6 +2,8 @@
 
 **ClearCode** (`.clear`) is a plain-English, sandboxed, reactive programming language written in **pure Rust (zero external dependencies, zero Node.js)**, designed to power [ClearUI](https://github.com/gwhitdev/clearui) apps and the JS-free [ClearView](https://github.com/gwhitdev/clearview) browser.
 
+There is one implementation. It runs natively, and compiled to WebAssembly in the browser. There is no JavaScript VM and no compiler to JavaScript.
+
 ## Quick Taste
 
 ```clear
@@ -36,10 +38,26 @@ cargo run -- check examples/hello.clear
 cargo run -- ast examples/hello.clear
 ```
 
+### WebAssembly
+
+The library builds for the browser target:
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo build --lib --release --target wasm32-unknown-unknown
+```
+
+To run the full test suite inside WebAssembly, use the WASI target and [wasmtime](https://wasmtime.dev). A WASM module has a 1 MiB stack, so this also checks that every sandbox limit holds on a 1 MiB stack.
+
+```bash
+rustup target add wasm32-wasip1
+CARGO_TARGET_WASM32_WASIP1_RUNNER="wasmtime run --dir=." cargo test --release --target wasm32-wasip1
+```
+
 ## Repository Contents
 
 - [**SPEC.md**](./SPEC.md) — Canonical ClearCode Language Specification (grammar, types, `shape`, reactive primitives, portable stdlib, sandbox guarantees).
-- [**ROADMAP.md**](./ROADMAP.md) — Phased roadmap from v0.2 Native Rust VM -> Binary IR (`.clear.bin`) -> WASM -> ClearView integration.
+- [**ROADMAP.md**](./ROADMAP.md) — Phased roadmap: native Rust VM -> WebAssembly build & ClearUI integration -> tooling -> ClearView integration.
 - `src/` — Zero-dependency Rust **Lexer** (`lexer.rs`), **AST** (`ast.rs`), **Parser** (`parser.rs`), **Sandboxed VM** (`vm.rs`), and **CLI** (`main.rs`).
 - `conformance/tests.json` & `tests/conformance.rs` — Conformance & sandbox security test suite.
 - `examples/` — Sample `.clear` programs.

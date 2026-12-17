@@ -6,7 +6,7 @@
 //!   - Bounded memory budget (`max_bytes`, default 16 MiB) preventing host OOM
 //!   - Cycle-safe `==` equality and `format_display` (no crash on self-referencing lists/objects)
 //!   - Capability-gated `print` (`allow_print`, default `false`)
-//!   - Strict value equality, prototype-safe property access, and 100% JS/Rust portable stdlib
+//!   - Strict value equality, prototype-safe property access, and JavaScript-compatible stdlib (SPEC §8)
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
