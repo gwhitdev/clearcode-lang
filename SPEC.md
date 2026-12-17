@@ -64,16 +64,17 @@ let add = (a, b) => a + b
 ```
 
 ### 3.2 Operators & Precedence (Highest to Lowest)
-1. Member & Call: `a.b`, `a?.b`, `a[i]`, `f(x)`
-2. Unary: `!x`, `not x`, `-x`
+1. Member & Call: `a.b`, `a?.b.c` *(optional chaining short-circuits the entire chain)*, `a[i]`, `f(x)`
+2. Unary: `!x`, `-x`
 3. Multiplicative: `*`, `/`, `%`
 4. Additive: `+`, `-`
-5. Relational: `<`, `<=`, `>`, `>=`
-6. Equality: `==`, `!=` *(strict value equality — never JS's loose `"" == 0` traps!)*
-7. Logical AND: `&&`, `and`
-8. Logical OR: `||`, `or`
-9. Fallback (Nullish): `??` (`user.nickname ?? "Anonymous"`)
-10. Ternary: `cond ? a : b`
+5. Relational: `<`, `<=`, `>`, `>=` *(numbers and strings)*
+6. Equality: `==`, `!=` *(strict, cycle-safe value equality — never JS's loose `"" == 0` traps!)*
+7. Plain-English NOT: `not x` *(binds looser than comparisons so `not 1 == 2` is `true`)*
+8. Logical AND: `&&`, `and`
+9. Logical OR: `||`, `or`
+10. Fallback (Nullish): `??` (`user.nickname ?? "Anonymous"`)
+11. Ternary: `cond ? a : b`
 
 ### 3.3 Control Flow
 ```clear
@@ -147,7 +148,22 @@ Every ClearCode VM (JS, Rust, WASM) implements this exact minimal standard libra
 ## 7. Sandboxed Execution Guarantees
 
 Every compliant ClearCode VM **must** enforce:
-1. **Step Budget** (`maxSteps`, default `100_000`): Aborts infinite loops deterministically with a `ClearCodeLimitError` instead of freezing a browser tab or server worker.
-2. **Strict Equality**: `==` never coerces `"0" == false` or `"" == 0`.
-3. **No Ambient Globals**: Code cannot touch `window`, `document`, `process`, or `fs` unless explicitly injected into the VM's capability scope.
-4. **No Prototype Traversal**: Property access ignores inherited JS prototype chains (`__proto__`, `constructor`, `prototype` are blocked in sandboxed VMs).
+1. **Step Budget** (`maxSteps`, default `100_000`, size-weighted for large allocations): Aborts infinite loops deterministically with `ClearCodeLimitError`.
+2. **Call-Depth Limit** (`maxCallDepth`, default `64`): Prevents native stack overflow from deep recursion.
+3. **Memory / Byte Budget** (`maxBytes`, default `16 MiB`): Prevents string/list allocation bombs from exhausting host RAM.
+4. **Cycle-Safe Printing & Equality**: Self-referencing lists/objects format as `[Circular]` / `{Circular}` and compare safely without overflowing the native stack.
+5. **Capability-Gated I/O**: `print(v)` is disabled by default unless `allowPrint` is explicitly granted by the host.
+6. **Strict Equality & No Prototype Traversal**: `==` never coerces `"0" == false` or `"" == 0`, and `__proto__`, `constructor`, `prototype` are blocked.
+
+---
+
+## 8. Portable Semantics (JS / Rust / WASM Parity)
+
+To guarantee identical results across every VM:
+- **Numbers**: IEEE-754 `f64` (supports scientific notation `1e3`, `1.5e-2`). `1 / 0` formats as `"Infinity"`, `-1 / 0` as `"-Infinity"`, `NaN` as `"NaN"`, `-0.0` as `"0"`.
+- **`round(n)`**: Ties round toward `+Infinity` (JS `Math.round` semantics: `round(-2.5) == -2`).
+- **`num(v)`**: `num(true) == 1`, `num(false) == 0`, `num(none) == 0`, `num("") == 0`, `num(" 42 ") == 42`, invalid strings return `NaN`.
+- **`min()` / `max()`**: With no numeric arguments, `min()` returns `Infinity` and `max()` returns `-Infinity`.
+- **Strings**: `.length` and `.slice(start, end?)` operate on UTF-16 code units (JS parity: `"😀".length == 2`). `"ab".split("")` returns `["a", "b"]`.
+- **Indexing**: Negative, fractional, or out-of-bounds list reads return `none`. Unknown properties/methods on `String` and `List` throw a runtime error.
+- **Block Expressions**: Both `match` block arms and lambda blocks evaluate to their last expression when no explicit `return` is executed; `return` inside a `match` arm exits the enclosing function.

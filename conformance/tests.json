@@ -1,7 +1,7 @@
 [
   {
     "name": "Arithmetic, durations, and operator precedence",
-    "code": "let wait = 150ms\nlet cache = 30s\nwait + cache + 2 * 5",
+    "code": "let delay = 150ms\nlet cache = 30s\ndelay + cache + 2 * 5",
     "expect": 30160
   },
   {
@@ -33,5 +33,55 @@
     "name": "Match expression with wildcard",
     "code": "let code = 404\nmatch code {\n  200 => \"OK\"\n  404 => \"Not Found\"\n  _ => \"Other\"\n}",
     "expect": "Not Found"
+  },
+  {
+    "name": "Newlines terminate statements (let a = 1 then -1)",
+    "code": "let a = 1\n-1\na",
+    "expect": 1
+  },
+  {
+    "name": "Return inside match block arm exits enclosing function",
+    "code": "fn g(x) {\n  let v = match x {\n    1 => { return \"early\" }\n    _ => \"other\"\n  }\n  return \"late:\" + v\n}\ng(1)",
+    "expect": "early"
+  },
+  {
+    "name": "Optional chaining short-circuits the entire chain",
+    "code": "let a = none\na?.b.c ?? \"safe\"",
+    "expect": "safe"
+  },
+  {
+    "name": "Literal escaped braces inside interpolated strings",
+    "code": "\"\\{hello\\} {1 + 1}\"",
+    "expect": "{hello} 2"
+  },
+  {
+    "name": "String and List slice with positive and negative indices",
+    "code": "\"ClearCode\".slice(0, 5) + \":\" + [10, 20, 30, 40].slice(-2).join(\"-\")",
+    "expect": "Clear:30-40"
+  },
+  {
+    "name": "Index assignment on lists and objects",
+    "code": "let l = [1, 2, 3]\nl[1] = 99\nlet o = { a: 1 }\no[\"b\"] = 2\nl[1] + o.b",
+    "expect": 101
+  },
+  {
+    "name": "Scientific notation and string relational comparisons",
+    "code": "(1e3 == 1000) and (\"apple\" < \"banana\") and (\"z\" > \"a\")",
+    "expect": true
+  },
+  {
+    "name": "Plain-English not binds looser than comparisons",
+    "code": "not 1 == 2",
+    "expect": true
+  },
+  {
+    "name": "Portability: round(-2.5), split empty, num coercions, UTF-16 length, Infinity",
+    "code": "(round(-2.5) == -2) and (\"ab\".split(\"\").join(\"-\") == \"a-b\") and (num(\" 42 \") == 42) and (num(\"\") == 0) and (num(true) == 1) and (\"😀\".length == 2) and (str(1 / 0) == \"Infinity\") and (str(min()) == \"Infinity\")",
+    "expect": true
+  },
+  {
+    "name": "Consistent block-expression value in lambdas and match blocks",
+    "code": "let f = x => { let y = x * 2\ny + 1 }\nf(5)",
+    "expect": 11
   }
 ]

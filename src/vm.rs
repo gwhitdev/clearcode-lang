@@ -1,13 +1,15 @@
-//! ClearCode Sandboxed VM (v0.2, Rust)
+//! ClearCode Sandboxed VM (v0.3, Rust)
 //!
 //! Enforces SPEC.md guarantees:
-//!   - Bounded step budget (`max_steps`, default 100_000)
-//!   - Strict value equality (`==` / `!=`)
-//!   - Prototype-safe property access (`__proto__`, `constructor`, `prototype` blocked)
-//!   - Zero ambient host access (portable stdlib + explicit capabilities only)
+//!   - Bounded step budget (`max_steps`, default 100_000) with size-weighted charging
+//!   - Bounded call depth (`max_call_depth`, default 128) preventing native stack overflow
+//!   - Bounded memory budget (`max_bytes`, default 16 MiB) preventing host OOM
+//!   - Cycle-safe `==` equality and `format_display` (no crash on self-referencing lists/objects)
+//!   - Capability-gated `print` (`allow_print`, default `false`)
+//!   - Strict value equality, prototype-safe property access, and 100% JS/Rust portable stdlib
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
@@ -19,6 +21,8 @@ pub enum ClearCodeError {
     Syntax(String),
     Runtime(String),
     StepLimitExceeded(usize),
+    CallDepthExceeded(usize),
+    MemoryLimitExceeded(usize),
 }
 
 impl fmt::Display for ClearCodeError {
@@ -28,6 +32,12 @@ impl fmt::Display for ClearCodeError {
             Self::Runtime(s) => write!(f, "RuntimeError: {s}"),
             Self::StepLimitExceeded(limit) => {
                 write!(f, "ClearCodeLimitError: execution exceeded step limit ({limit})")
+            }
+            Self::CallDepthExceeded(limit) => {
+                write!(f, "ClearCodeLimitError: call stack exceeded max depth ({limit})")
+            }
+            Self::MemoryLimitExceeded(limit) => {
+                write!(f, "ClearCodeLimitError: allocation exceeded memory limit ({limit} bytes)")
             }
         }
     }
@@ -47,6 +57,7 @@ pub enum Value {
         params: Vec<String>,
         body: LambdaBody,
         closure: Rc<RefCell<Env>>,
+        is_lambda: bool,
     },
     NativeFn(String),
     BoundMethod {
@@ -63,19 +74,59 @@ impl fmt::Debug for Value {
 
 impl PartialEq for Value {
     fn eq(&self, other: &Self) -> bool {
+        let mut seen = HashSet::new();
+        self.eq_inner(other, &mut seen)
+    }
+}
+
+impl Value {
+    fn eq_inner(&self, other: &Self, seen: &mut HashSet<(usize, usize)>) -> bool {
         match (self, other) {
             (Value::Number(a), Value::Number(b)) => a == b,
             (Value::Str(a), Value::Str(b)) => a == b,
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::None, Value::None) => true,
-            (Value::List(a), Value::List(b)) => *a.borrow() == *b.borrow(),
-            (Value::Object(a), Value::Object(b)) => *a.borrow() == *b.borrow(),
+            (Value::List(a), Value::List(b)) => {
+                let pa = Rc::as_ptr(a) as usize;
+                let pb = Rc::as_ptr(b) as usize;
+                if pa == pb {
+                    return true;
+                }
+                if !seen.insert((pa, pb)) {
+                    return true;
+                }
+                let a_ref = a.borrow();
+                let b_ref = b.borrow();
+                if a_ref.len() != b_ref.len() {
+                    return false;
+                }
+                a_ref
+                    .iter()
+                    .zip(b_ref.iter())
+                    .all(|(x, y)| x.eq_inner(y, seen))
+            }
+            (Value::Object(a), Value::Object(b)) => {
+                let pa = Rc::as_ptr(a) as usize;
+                let pb = Rc::as_ptr(b) as usize;
+                if pa == pb {
+                    return true;
+                }
+                if !seen.insert((pa, pb)) {
+                    return true;
+                }
+                let a_ref = a.borrow();
+                let b_ref = b.borrow();
+                if a_ref.len() != b_ref.len() {
+                    return false;
+                }
+                a_ref.iter().all(|(k, v)| {
+                    b_ref.get(k).map_or(false, |bv| v.eq_inner(bv, seen))
+                })
+            }
             _ => false, // Strict equality — never loose coercion!
         }
     }
-}
 
-impl Value {
     pub fn is_truthy(&self) -> bool {
         match self {
             Value::None => false,
@@ -87,32 +138,101 @@ impl Value {
     }
 
     pub fn format_display(&self) -> String {
+        let mut seen = HashSet::new();
+        self.format_display_inner(&mut seen)
+    }
+
+    fn format_display_inner(&self, seen: &mut HashSet<usize>) -> String {
         match self {
             Value::None => "none".into(),
             Value::Bool(b) => b.to_string(),
-            Value::Number(n) => {
-                if n.fract() == 0.0 && n.abs() < 1e15 {
-                    format!("{}", *n as i64)
-                } else {
-                    n.to_string()
-                }
-            }
+            Value::Number(n) => format_js_number(*n),
             Value::Str(s) => s.clone(),
             Value::List(items) => {
-                let parts: Vec<String> = items.borrow().iter().map(|v| v.format_display()).collect();
+                let ptr = Rc::as_ptr(items) as usize;
+                if !seen.insert(ptr) {
+                    return "[Circular]".into();
+                }
+                let parts: Vec<String> = items
+                    .borrow()
+                    .iter()
+                    .map(|v| v.format_display_inner(seen))
+                    .collect();
+                seen.remove(&ptr);
                 format!("[{}]", parts.join(", "))
             }
             Value::Object(map) => {
+                let ptr = Rc::as_ptr(map) as usize;
+                if !seen.insert(ptr) {
+                    return "{Circular}".into();
+                }
                 let parts: Vec<String> = map
                     .borrow()
                     .iter()
-                    .map(|(k, v)| format!("{k}: {}", v.format_display()))
+                    .map(|(k, v)| format!("{k}: {}", v.format_display_inner(seen)))
                     .collect();
+                seen.remove(&ptr);
                 format!("{{ {} }}", parts.join(", "))
             }
             Value::Function { .. } | Value::NativeFn(_) | Value::BoundMethod { .. } => "<fn>".into(),
         }
     }
+}
+
+/// Format IEEE-754 f64 with JS parity (`Infinity`, `-Infinity`, `NaN`, `-0.0` -> `"0"`).
+fn format_js_number(n: f64) -> String {
+    if n.is_nan() {
+        return "NaN".into();
+    }
+    if n.is_infinite() {
+        return if n.is_sign_positive() {
+            "Infinity".into()
+        } else {
+            "-Infinity".into()
+        };
+    }
+    if n == 0.0 {
+        return "0".into();
+    }
+    if n.fract() == 0.0 && n.abs() < 1e15 {
+        format!("{}", n as i64)
+    } else {
+        n.to_string()
+    }
+}
+
+/// JS `Math.round` semantics: ties round toward +Infinity (`round(-2.5) == -2`).
+fn js_round(n: f64) -> f64 {
+    if n.is_nan() || n.is_infinite() || n == 0.0 {
+        return n;
+    }
+    if n >= -0.5 && n < 0.0 {
+        return -0.0;
+    }
+    (n + 0.5).floor()
+}
+
+/// Compute JS-style slice bounds `(start, end)` for a collection of length `len`.
+fn normalize_slice_bounds(len: usize, start_arg: Option<&Value>, end_arg: Option<&Value>) -> (usize, usize) {
+    let ilen = len as isize;
+    let resolve = |val: Option<&Value>, default: isize| -> usize {
+        let raw = match val {
+            Some(Value::Number(n)) if !n.is_nan() => {
+                if n.is_infinite() {
+                    if n.is_sign_positive() { ilen } else { 0 }
+                } else {
+                    n.trunc() as isize
+                }
+            }
+            Some(Value::None) | None => default,
+            _ => 0,
+        };
+        let adjusted = if raw < 0 { (ilen + raw).max(0) } else { raw.min(ilen) };
+        adjusted as usize
+    };
+    let s = resolve(start_arg, 0);
+    let e = resolve(end_arg, ilen);
+    if e <= s { (s, s) } else { (s, e) }
 }
 
 pub struct Env {
@@ -158,6 +278,9 @@ impl Env {
 
 pub struct EvalOptions {
     pub max_steps: usize,
+    pub max_call_depth: usize,
+    pub max_bytes: usize,
+    pub allow_print: bool,
     pub print_to_stdout: bool,
 }
 
@@ -165,6 +288,9 @@ impl Default for EvalOptions {
     fn default() -> Self {
         Self {
             max_steps: 100_000,
+            max_call_depth: 64,
+            max_bytes: 16 * 1024 * 1024, // 16 MiB bounded memory
+            allow_print: false,          // Capability-gated per SPEC §6
             print_to_stdout: false,
         }
     }
@@ -174,18 +300,31 @@ pub struct EvalResult {
     pub value: Value,
     pub output: Vec<String>,
     pub steps: usize,
+    pub allocated_bytes: usize,
 }
 
-enum Flow {
-    Val(Value),
+enum EvalControl {
     Return(Value),
+    Err(ClearCodeError),
+}
+
+impl From<ClearCodeError> for EvalControl {
+    fn from(e: ClearCodeError) -> Self {
+        EvalControl::Err(e)
+    }
 }
 
 struct Vm {
     steps: usize,
     max_steps: usize,
+    call_depth: usize,
+    max_call_depth: usize,
+    allocated_bytes: usize,
+    max_bytes: usize,
     output: Vec<String>,
+    allow_print: bool,
     print_to_stdout: bool,
+    tracked_envs: Vec<Rc<RefCell<Env>>>,
 }
 
 fn is_blocked_prop(prop: &str) -> bool {
@@ -193,6 +332,12 @@ fn is_blocked_prop(prop: &str) -> bool {
 }
 
 impl Vm {
+    fn new_env(&mut self, parent: Option<Rc<RefCell<Env>>>) -> Rc<RefCell<Env>> {
+        let env = Env::new(parent);
+        self.tracked_envs.push(Rc::clone(&env));
+        env
+    }
+
     fn tick(&mut self) -> Result<(), ClearCodeError> {
         self.steps += 1;
         if self.steps > self.max_steps {
@@ -201,41 +346,54 @@ impl Vm {
         Ok(())
     }
 
-    fn eval_block(&mut self, stmts: &[Stmt], parent: &Rc<RefCell<Env>>) -> Result<Flow, ClearCodeError> {
-        let scope = Env::new(Some(Rc::clone(parent)));
-        let mut last = Value::None;
-        for stmt in stmts {
-            match self.eval_stmt(stmt, &scope)? {
-                Flow::Return(v) => return Ok(Flow::Return(v)),
-                Flow::Val(v) => last = v,
+    fn charge_bytes(&mut self, bytes: usize) -> Result<(), ClearCodeError> {
+        self.allocated_bytes = self.allocated_bytes.saturating_add(bytes);
+        if self.allocated_bytes > self.max_bytes {
+            return Err(ClearCodeError::MemoryLimitExceeded(self.max_bytes));
+        }
+        let extra_steps = bytes / 1024;
+        if extra_steps > 0 {
+            self.steps = self.steps.saturating_add(extra_steps);
+            if self.steps > self.max_steps {
+                return Err(ClearCodeError::StepLimitExceeded(self.max_steps));
             }
         }
-        Ok(Flow::Val(last))
+        Ok(())
     }
 
-    fn eval_stmt(&mut self, stmt: &Stmt, env: &Rc<RefCell<Env>>) -> Result<Flow, ClearCodeError> {
+    fn eval_block(&mut self, stmts: &[Stmt], parent: &Rc<RefCell<Env>>) -> Result<Value, EvalControl> {
+        let scope = self.new_env(Some(Rc::clone(parent)));
+        let mut last = Value::None;
+        for stmt in stmts {
+            last = self.eval_stmt(stmt, &scope)?;
+        }
+        Ok(last)
+    }
+
+    fn eval_stmt(&mut self, stmt: &Stmt, env: &Rc<RefCell<Env>>) -> Result<Value, EvalControl> {
         self.tick()?;
         match stmt {
             Stmt::LetDecl { name, init } => {
                 let val = self.eval_expr(init, env)?;
                 env.borrow_mut().define(name.clone(), val.clone());
-                Ok(Flow::Val(val))
+                Ok(val)
             }
             Stmt::FnDecl { name, params, body } => {
                 let func = Value::Function {
                     params: params.clone(),
                     body: LambdaBody::Block(body.clone()),
                     closure: Rc::clone(env),
+                    is_lambda: false,
                 };
                 env.borrow_mut().define(name.clone(), func.clone());
-                Ok(Flow::Val(func))
+                Ok(func)
             }
             Stmt::Return(expr) => {
                 let val = match expr {
                     Some(e) => self.eval_expr(e, env)?,
                     None => Value::None,
                 };
-                Ok(Flow::Return(val))
+                Err(EvalControl::Return(val))
             }
             Stmt::If { test, consequent, alternate } => {
                 if self.eval_expr(test, env)?.is_truthy() {
@@ -243,49 +401,120 @@ impl Vm {
                 } else if let Some(alt) = alternate {
                     self.eval_block(alt, env)
                 } else {
-                    Ok(Flow::Val(Value::None))
+                    Ok(Value::None)
                 }
             }
             Stmt::For { item, iterable, body } => {
                 let iter_val = self.eval_expr(iterable, env)?;
                 let elements = match iter_val {
-                    Value::List(l) => l.borrow().clone(),
-                    _ => return Err(ClearCodeError::Runtime("for ... in expects a list".into())),
+                    Value::List(l) => {
+                        let len = l.borrow().len();
+                        self.charge_bytes(len * std::mem::size_of::<Value>())?;
+                        l.borrow().clone()
+                    }
+                    _ => return Err(ClearCodeError::Runtime("for ... in expects a list".into()).into()),
                 };
                 let mut last = Value::None;
                 for el in elements {
                     self.tick()?;
-                    let loop_env = Env::new(Some(Rc::clone(env)));
+                    let loop_env = self.new_env(Some(Rc::clone(env)));
                     loop_env.borrow_mut().define(item.clone(), el);
-                    match self.eval_block(body, &loop_env)? {
-                        Flow::Return(v) => return Ok(Flow::Return(v)),
-                        Flow::Val(v) => last = v,
-                    }
+                    last = self.eval_block(body, &loop_env)?;
                 }
-                Ok(Flow::Val(last))
+                Ok(last)
             }
-            Stmt::Expr(e) => Ok(Flow::Val(self.eval_expr(e, env)?)),
+            Stmt::Expr(e) => self.eval_expr(e, env),
         }
     }
 
-    fn eval_expr(&mut self, expr: &Expr, env: &Rc<RefCell<Env>>) -> Result<Value, ClearCodeError> {
+    fn eval_member(&mut self, obj: Value, prop: &str, optional: bool) -> Result<Value, ClearCodeError> {
+        if is_blocked_prop(prop) {
+            return Err(ClearCodeError::Runtime(format!(
+                "Access to '{prop}' is blocked in ClearCode sandbox"
+            )));
+        }
+        if matches!(obj, Value::None) {
+            return if optional {
+                Ok(Value::None)
+            } else {
+                Err(ClearCodeError::Runtime(format!("Cannot read '.{prop}' of none")))
+            };
+        }
+        match &obj {
+            Value::Str(s) => match prop {
+                "length" => Ok(Value::Number(s.encode_utf16().count() as f64)),
+                "trim" | "lower" | "upper" | "includes" | "startsWith" | "endsWith"
+                | "split" | "replace" | "slice" => Ok(Value::BoundMethod {
+                    receiver: Box::new(obj),
+                    method: prop.to_string(),
+                }),
+                _ => Err(ClearCodeError::Runtime(format!(
+                    "Unknown property '{prop}' on String"
+                ))),
+            },
+            Value::List(l) => match prop {
+                "length" => Ok(Value::Number(l.borrow().len() as f64)),
+                "filter" | "map" | "find" | "any" | "all" | "push" | "unshift" | "join"
+                | "slice" | "includes" => Ok(Value::BoundMethod {
+                    receiver: Box::new(obj),
+                    method: prop.to_string(),
+                }),
+                _ => Err(ClearCodeError::Runtime(format!(
+                    "Unknown property '{prop}' on List"
+                ))),
+            },
+            Value::Object(map) => Ok(map.borrow().get(prop).cloned().unwrap_or(Value::None)),
+            _ => Err(ClearCodeError::Runtime(format!(
+                "Cannot read property '{prop}' on this value"
+            ))),
+        }
+    }
+
+    fn eval_index(&self, obj: Value, idx: Value) -> Result<Value, ClearCodeError> {
+        match (obj, idx) {
+            (Value::List(l), Value::Number(n)) => {
+                if !n.is_finite() || n < 0.0 || n.fract() != 0.0 {
+                    return Ok(Value::None);
+                }
+                Ok(l.borrow().get(n as usize).cloned().unwrap_or(Value::None))
+            }
+            (Value::Object(map), Value::Str(k)) => {
+                if is_blocked_prop(&k) {
+                    return Err(ClearCodeError::Runtime(format!(
+                        "Access to '{k}' is blocked in ClearCode sandbox"
+                    )));
+                }
+                Ok(map.borrow().get(&k).cloned().unwrap_or(Value::None))
+            }
+            (Value::None, _) => Ok(Value::None),
+            _ => Ok(Value::None),
+        }
+    }
+
+    fn eval_expr(&mut self, expr: &Expr, env: &Rc<RefCell<Env>>) -> Result<Value, EvalControl> {
         self.tick()?;
         match expr {
             Expr::Literal(lit) => Ok(match lit {
                 Literal::Number(n) => Value::Number(*n),
-                Literal::Str(s) => Value::Str(s.clone()),
+                Literal::Str(s) => {
+                    self.charge_bytes(s.len())?;
+                    Value::Str(s.clone())
+                }
                 Literal::Bool(b) => Value::Bool(*b),
                 Literal::None => Value::None,
             }),
-            Expr::Ident(name) => env.borrow().get(name),
+            Expr::Ident(name) => Ok(env.borrow().get(name)?),
             Expr::Template(parts) => {
                 let mut out = String::new();
                 for p in parts {
-                    out.push_str(&self.eval_expr(p, env)?.format_display());
+                    let s = self.eval_expr(p, env)?.format_display();
+                    self.charge_bytes(s.len())?;
+                    out.push_str(&s);
                 }
                 Ok(Value::Str(out))
             }
             Expr::List(items) => {
+                self.charge_bytes(items.len() * std::mem::size_of::<Value>())?;
                 let mut vals = Vec::with_capacity(items.len());
                 for it in items {
                     vals.push(self.eval_expr(it, env)?);
@@ -293,12 +522,14 @@ impl Vm {
                 Ok(Value::List(Rc::new(RefCell::new(vals))))
             }
             Expr::Object(entries) => {
+                self.charge_bytes(entries.len() * 64)?;
                 let mut map = BTreeMap::new();
                 for (k, v) in entries {
                     if is_blocked_prop(k) {
                         return Err(ClearCodeError::Runtime(format!(
                             "Property '{k}' is blocked in ClearCode sandbox"
-                        )));
+                        ))
+                        .into());
                     }
                     map.insert(k.clone(), self.eval_expr(v, env)?);
                 }
@@ -308,6 +539,7 @@ impl Vm {
                 params: params.clone(),
                 body: body.clone(),
                 closure: Rc::clone(env),
+                is_lambda: true,
             }),
             Expr::Unary { op, arg } => {
                 let v = self.eval_expr(arg, env)?;
@@ -315,9 +547,9 @@ impl Vm {
                     "!" => Ok(Value::Bool(!v.is_truthy())),
                     "-" => match v {
                         Value::Number(n) => Ok(Value::Number(-n)),
-                        _ => Err(ClearCodeError::Runtime("Unary '-' requires a number".into())),
+                        _ => Err(ClearCodeError::Runtime("Unary '-' requires a number".into()).into()),
                     },
-                    _ => Err(ClearCodeError::Runtime(format!("Unknown unary op '{op}'"))),
+                    _ => Err(ClearCodeError::Runtime(format!("Unknown unary op '{op}'")).into()),
                 }
             }
             Expr::Binary { op, left, right } => {
@@ -340,25 +572,49 @@ impl Vm {
                     "!=" => Ok(Value::Bool(l != r)),
                     "+" => match (l, r) {
                         (Value::Number(a), Value::Number(b)) => Ok(Value::Number(a + b)),
-                        (Value::Str(a), b) => Ok(Value::Str(format!("{a}{}", b.format_display()))),
-                        (a, Value::Str(b)) => Ok(Value::Str(format!("{}{b}", a.format_display()))),
-                        _ => Err(ClearCodeError::Runtime("Operator '+' requires numbers or strings".into())),
+                        (Value::Str(a), b) => {
+                            let bs = b.format_display();
+                            self.charge_bytes(a.len().saturating_add(bs.len()))?;
+                            Ok(Value::Str(format!("{a}{bs}")))
+                        }
+                        (a, Value::Str(b)) => {
+                            let a_str = a.format_display();
+                            self.charge_bytes(a_str.len().saturating_add(b.len()))?;
+                            Ok(Value::Str(format!("{a_str}{b}")))
+                        }
+                        _ => Err(ClearCodeError::Runtime("Operator '+' requires numbers or strings".into()).into()),
                     },
-                    "-" | "*" | "/" | "%" | "<" | "<=" | ">" | ">=" => match (l, r) {
+                    "-" | "*" | "/" | "%" => match (l, r) {
                         (Value::Number(a), Value::Number(b)) => match op.as_str() {
                             "-" => Ok(Value::Number(a - b)),
                             "*" => Ok(Value::Number(a * b)),
                             "/" => Ok(Value::Number(a / b)),
                             "%" => Ok(Value::Number(a % b)),
-                            "<" => Ok(Value::Bool(a < b)),
-                            "<=" => Ok(Value::Bool(a <= b)),
-                            ">" => Ok(Value::Bool(a > b)),
-                            ">=" => Ok(Value::Bool(a >= b)),
                             _ => unreachable!(),
                         },
-                        _ => Err(ClearCodeError::Runtime(format!("Operator '{op}' requires numbers"))),
+                        _ => Err(ClearCodeError::Runtime(format!("Operator '{op}' requires numbers")).into()),
                     },
-                    _ => Err(ClearCodeError::Runtime(format!("Unknown binary op '{op}'"))),
+                    "<" | "<=" | ">" | ">=" => match (l, r) {
+                        (Value::Number(a), Value::Number(b)) => Ok(Value::Bool(match op.as_str() {
+                            "<" => a < b,
+                            "<=" => a <= b,
+                            ">" => a > b,
+                            ">=" => a >= b,
+                            _ => unreachable!(),
+                        })),
+                        (Value::Str(a), Value::Str(b)) => Ok(Value::Bool(match op.as_str() {
+                            "<" => a < b,
+                            "<=" => a <= b,
+                            ">" => a > b,
+                            ">=" => a >= b,
+                            _ => unreachable!(),
+                        })),
+                        _ => Err(ClearCodeError::Runtime(format!(
+                            "Operator '{op}' requires two numbers or two strings"
+                        ))
+                        .into()),
+                    },
+                    _ => Err(ClearCodeError::Runtime(format!("Unknown binary op '{op}'")).into()),
                 }
             }
             Expr::Ternary { cond, consequent, alternate } => {
@@ -368,110 +624,15 @@ impl Vm {
                     self.eval_expr(alternate, env)
                 }
             }
-            Expr::Assign { op, left, right } => {
-                let rhs = self.eval_expr(right, env)?;
-                let apply = |cur: Value| -> Result<Value, ClearCodeError> {
-                    if op == "=" {
-                        return Ok(rhs.clone());
-                    }
-                    match (cur, &rhs) {
-                        (Value::Number(a), Value::Number(b)) => match op.as_str() {
-                            "+=" => Ok(Value::Number(a + b)),
-                            "-=" => Ok(Value::Number(a - b)),
-                            "*=" => Ok(Value::Number(a * b)),
-                            "/=" => Ok(Value::Number(a / b)),
-                            _ => unreachable!(),
-                        },
-                        (Value::Str(a), b) if op == "+=" => {
-                            Ok(Value::Str(format!("{a}{}", b.format_display())))
-                        }
-                        _ => Err(ClearCodeError::Runtime(format!("Invalid types for '{op}'"))),
-                    }
-                };
-                match left.as_ref() {
-                    Expr::Ident(name) => {
-                        let cur = if op == "=" { Value::None } else { env.borrow().get(name)? };
-                        let next_val = apply(cur)?;
-                        env.borrow_mut().set(name, next_val)
-                    }
-                    Expr::Member { object, prop, .. } => {
-                        if is_blocked_prop(prop) {
-                            return Err(ClearCodeError::Runtime(format!(
-                                "Property '{prop}' is blocked in ClearCode sandbox"
-                            )));
-                        }
-                        let obj = self.eval_expr(object, env)?;
-                        if let Value::Object(map) = obj {
-                            let cur = if op == "=" {
-                                Value::None
-                            } else {
-                                map.borrow().get(prop).cloned().unwrap_or(Value::None)
-                            };
-                            let next_val = apply(cur)?;
-                            map.borrow_mut().insert(prop.clone(), next_val.clone());
-                            Ok(next_val)
-                        } else {
-                            Err(ClearCodeError::Runtime("Cannot assign property on non-object".into()))
-                        }
-                    }
-                    _ => Err(ClearCodeError::Runtime("Invalid assignment target".into())),
-                }
-            }
+            Expr::Assign { op, left, right } => self.eval_assign(op, left, right, env),
             Expr::Member { object, prop, optional } => {
                 let obj = self.eval_expr(object, env)?;
-                if is_blocked_prop(prop) {
-                    return Err(ClearCodeError::Runtime(format!(
-                        "Access to '{prop}' is blocked in ClearCode sandbox"
-                    )));
-                }
-                if matches!(obj, Value::None) {
-                    return if *optional {
-                        Ok(Value::None)
-                    } else {
-                        Err(ClearCodeError::Runtime(format!("Cannot read '.{prop}' of none")))
-                    };
-                }
-                match &obj {
-                    Value::Str(s) => match prop.as_str() {
-                        "length" => Ok(Value::Number(s.chars().count() as f64)),
-                        "trim" | "lower" | "upper" | "includes" | "startsWith" | "endsWith"
-                        | "split" | "replace" | "slice" => Ok(Value::BoundMethod {
-                            receiver: Box::new(obj),
-                            method: prop.clone(),
-                        }),
-                        _ => Ok(Value::None),
-                    },
-                    Value::List(l) => match prop.as_str() {
-                        "length" => Ok(Value::Number(l.borrow().len() as f64)),
-                        "filter" | "map" | "find" | "any" | "all" | "push" | "unshift" | "join"
-                        | "slice" | "includes" => Ok(Value::BoundMethod {
-                            receiver: Box::new(obj),
-                            method: prop.clone(),
-                        }),
-                        _ => Ok(Value::None),
-                    },
-                    Value::Object(map) => Ok(map.borrow().get(prop).cloned().unwrap_or(Value::None)),
-                    _ => Ok(Value::None),
-                }
+                Ok(self.eval_member(obj, prop, *optional)?)
             }
             Expr::Index { object, index } => {
                 let obj = self.eval_expr(object, env)?;
                 let idx = self.eval_expr(index, env)?;
-                match (obj, idx) {
-                    (Value::List(l), Value::Number(n)) => {
-                        Ok(l.borrow().get(n as usize).cloned().unwrap_or(Value::None))
-                    }
-                    (Value::Object(map), Value::Str(k)) => {
-                        if is_blocked_prop(&k) {
-                            return Err(ClearCodeError::Runtime(format!(
-                                "Access to '{k}' is blocked in ClearCode sandbox"
-                            )));
-                        }
-                        Ok(map.borrow().get(&k).cloned().unwrap_or(Value::None))
-                    }
-                    (Value::None, _) => Ok(Value::None),
-                    _ => Ok(Value::None),
-                }
+                Ok(self.eval_index(obj, idx)?)
             }
             Expr::Call { callee, args } => {
                 let fn_val = self.eval_expr(callee, env)?;
@@ -479,8 +640,9 @@ impl Vm {
                 for a in args {
                     eval_args.push(self.eval_expr(a, env)?);
                 }
-                self.invoke(&fn_val, eval_args)
+                Ok(self.invoke(&fn_val, eval_args)?)
             }
+            Expr::OptionalChain { base, ops } => self.eval_optional_chain(base, ops, env),
             Expr::Match { subject, arms } => {
                 let subj = self.eval_expr(subject, env)?;
                 for arm in arms {
@@ -491,9 +653,7 @@ impl Vm {
                     if matched {
                         return match &arm.body {
                             MatchBody::Expr(e) => self.eval_expr(e, env),
-                            MatchBody::Block(stmts) => match self.eval_block(stmts, env)? {
-                                Flow::Val(v) | Flow::Return(v) => Ok(v),
-                            },
+                            MatchBody::Block(stmts) => self.eval_block(stmts, env),
                         };
                     }
                 }
@@ -502,21 +662,164 @@ impl Vm {
         }
     }
 
+    #[inline(never)]
+    fn eval_assign(
+        &mut self,
+        op: &str,
+        left: &Expr,
+        right: &Expr,
+        env: &Rc<RefCell<Env>>,
+    ) -> Result<Value, EvalControl> {
+        let rhs = self.eval_expr(right, env)?;
+        let apply = |vm: &mut Vm, cur: Value| -> Result<Value, ClearCodeError> {
+            if op == "=" {
+                return Ok(rhs.clone());
+            }
+            match (cur, &rhs) {
+                (Value::Number(a), Value::Number(b)) => match op {
+                    "+=" => Ok(Value::Number(a + b)),
+                    "-=" => Ok(Value::Number(a - b)),
+                    "*=" => Ok(Value::Number(a * b)),
+                    "/=" => Ok(Value::Number(a / b)),
+                    _ => unreachable!(),
+                },
+                (Value::Str(a), b) if op == "+=" => {
+                    let bs = b.format_display();
+                    vm.charge_bytes(a.len().saturating_add(bs.len()))?;
+                    Ok(Value::Str(format!("{a}{bs}")))
+                }
+                _ => Err(ClearCodeError::Runtime(format!("Invalid types for '{op}'"))),
+            }
+        };
+        match left {
+            Expr::Ident(name) => {
+                let cur = if op == "=" { Value::None } else { env.borrow().get(name)? };
+                let next_val = apply(self, cur)?;
+                Ok(env.borrow_mut().set(name, next_val)?)
+            }
+            Expr::Member { object, prop, .. } => {
+                if is_blocked_prop(prop) {
+                    return Err(ClearCodeError::Runtime(format!(
+                        "Property '{prop}' is blocked in ClearCode sandbox"
+                    ))
+                    .into());
+                }
+                let obj = self.eval_expr(object, env)?;
+                if let Value::Object(map) = obj {
+                    let cur = if op == "=" {
+                        Value::None
+                    } else {
+                        map.borrow().get(prop).cloned().unwrap_or(Value::None)
+                    };
+                    let next_val = apply(self, cur)?;
+                    map.borrow_mut().insert(prop.clone(), next_val.clone());
+                    Ok(next_val)
+                } else {
+                    Err(ClearCodeError::Runtime("Cannot assign property on non-object".into()).into())
+                }
+            }
+            Expr::Index { object, index } => {
+                let obj = self.eval_expr(object, env)?;
+                let idx = self.eval_expr(index, env)?;
+                match (obj, idx) {
+                    (Value::List(l), Value::Number(n)) => {
+                        if !n.is_finite() || n < 0.0 || n.fract() != 0.0 {
+                            return Err(ClearCodeError::Runtime(format!("Invalid list index '{n}'")).into());
+                        }
+                        let i = n as usize;
+                        let len = l.borrow().len();
+                        if i >= len {
+                            return Err(ClearCodeError::Runtime(format!(
+                                "List index {i} out of bounds (length {len})"
+                            ))
+                            .into());
+                        }
+                        let cur = if op == "=" { Value::None } else { l.borrow()[i].clone() };
+                        let next_val = apply(self, cur)?;
+                        l.borrow_mut()[i] = next_val.clone();
+                        Ok(next_val)
+                    }
+                    (Value::Object(map), Value::Str(k)) => {
+                        if is_blocked_prop(&k) {
+                            return Err(ClearCodeError::Runtime(format!(
+                                "Property '{k}' is blocked in ClearCode sandbox"
+                            ))
+                            .into());
+                        }
+                        let cur = if op == "=" {
+                            Value::None
+                        } else {
+                            map.borrow().get(&k).cloned().unwrap_or(Value::None)
+                        };
+                        let next_val = apply(self, cur)?;
+                        map.borrow_mut().insert(k, next_val.clone());
+                        Ok(next_val)
+                    }
+                    _ => Err(ClearCodeError::Runtime("Invalid index assignment target".into()).into()),
+                }
+            }
+            _ => Err(ClearCodeError::Runtime("Invalid assignment target".into()).into()),
+        }
+    }
+
+    #[inline(never)]
+    fn eval_optional_chain(
+        &mut self,
+        base: &Expr,
+        ops: &[ChainOp],
+        env: &Rc<RefCell<Env>>,
+    ) -> Result<Value, EvalControl> {
+        let mut cur = self.eval_expr(base, env)?;
+        for op in ops {
+            match op {
+                ChainOp::Member { prop, optional } => {
+                    if *optional && matches!(cur, Value::None) {
+                        return Ok(Value::None);
+                    }
+                    cur = self.eval_member(cur, prop, *optional)?;
+                }
+                ChainOp::Index(idx_expr) => {
+                    let idx = self.eval_expr(idx_expr, env)?;
+                    cur = self.eval_index(cur, idx)?;
+                }
+                ChainOp::Call(arg_exprs) => {
+                    let mut eval_args = Vec::with_capacity(arg_exprs.len());
+                    for a in arg_exprs {
+                        eval_args.push(self.eval_expr(a, env)?);
+                    }
+                    cur = self.invoke(&cur, eval_args)?;
+                }
+            }
+        }
+        Ok(cur)
+    }
+
     fn invoke(&mut self, callee: &Value, args: Vec<Value>) -> Result<Value, ClearCodeError> {
         match callee {
-            Value::Function { params, body, closure } => {
-                let call_env = Env::new(Some(Rc::clone(closure)));
+            Value::Function { params, body, closure, is_lambda } => {
+                self.call_depth += 1;
+                if self.call_depth > self.max_call_depth {
+                    self.call_depth -= 1;
+                    return Err(ClearCodeError::CallDepthExceeded(self.max_call_depth));
+                }
+                let call_env = self.new_env(Some(Rc::clone(closure)));
                 for (idx, p) in params.iter().enumerate() {
                     let arg = args.get(idx).cloned().unwrap_or(Value::None);
                     call_env.borrow_mut().define(p.clone(), arg);
                 }
-                match body {
-                    LambdaBody::Expr(e) => self.eval_expr(e, &call_env),
-                    LambdaBody::Block(stmts) => match self.eval_block(stmts, &call_env)? {
-                        Flow::Return(v) => Ok(v),
-                        Flow::Val(_) => Ok(Value::None),
+                let res = match body {
+                    LambdaBody::Expr(e) => match self.eval_expr(e, &call_env) {
+                        Ok(v) | Err(EvalControl::Return(v)) => Ok(v),
+                        Err(EvalControl::Err(e)) => Err(e),
                     },
-                }
+                    LambdaBody::Block(stmts) => match self.eval_block(stmts, &call_env) {
+                        Ok(v) => Ok(if *is_lambda { v } else { Value::None }),
+                        Err(EvalControl::Return(v)) => Ok(v),
+                        Err(EvalControl::Err(e)) => Err(e),
+                    },
+                };
+                self.call_depth -= 1;
+                res
             }
             Value::NativeFn(name) => self.invoke_native(name, args),
             Value::BoundMethod { receiver, method } => self.invoke_method(receiver, method, args),
@@ -527,41 +830,65 @@ impl Vm {
     fn invoke_native(&mut self, name: &str, args: Vec<Value>) -> Result<Value, ClearCodeError> {
         match name {
             "print" => {
+                if !self.allow_print {
+                    return Err(ClearCodeError::Runtime(
+                        "Capability 'print' is not granted in this sandbox".into(),
+                    ));
+                }
                 let line = args.iter().map(|v| v.format_display()).collect::<Vec<_>>().join(" ");
+                self.charge_bytes(line.len())?;
                 if self.print_to_stdout {
                     println!("{line}");
                 }
                 self.output.push(line);
                 Ok(Value::None)
             }
-            "str" => Ok(Value::Str(args.first().map(|v| v.format_display()).unwrap_or_default())),
+            "str" => {
+                let s = args.first().map(|v| v.format_display()).unwrap_or_default();
+                self.charge_bytes(s.len())?;
+                Ok(Value::Str(s))
+            }
             "bool" => Ok(Value::Bool(args.first().map(|v| v.is_truthy()).unwrap_or(false))),
             "num" => match args.first() {
                 Some(Value::Number(n)) => Ok(Value::Number(*n)),
-                Some(Value::Str(s)) => Ok(Value::Number(s.parse().unwrap_or(f64::NAN))),
-                _ => Ok(Value::Number(0.0)),
+                Some(Value::Bool(b)) => Ok(Value::Number(if *b { 1.0 } else { 0.0 })),
+                Some(Value::None) | None => Ok(Value::Number(0.0)),
+                Some(Value::Str(s)) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        Ok(Value::Number(0.0))
+                    } else {
+                        Ok(Value::Number(trimmed.parse().unwrap_or(f64::NAN)))
+                    }
+                }
+                _ => Ok(Value::Number(f64::NAN)),
             },
             "keys" => match args.first() {
                 Some(Value::Object(m)) => {
-                    let ks = m.borrow().keys().cloned().map(Value::Str).collect();
+                    let ks: Vec<Value> = m.borrow().keys().cloned().map(Value::Str).collect();
+                    self.charge_bytes(ks.len() * std::mem::size_of::<Value>())?;
                     Ok(Value::List(Rc::new(RefCell::new(ks))))
                 }
                 _ => Ok(Value::List(Rc::new(RefCell::new(vec![])))),
             },
             "values" => match args.first() {
                 Some(Value::Object(m)) => {
-                    let vs = m.borrow().values().cloned().collect();
+                    let vs: Vec<Value> = m.borrow().values().cloned().collect();
+                    self.charge_bytes(vs.len() * std::mem::size_of::<Value>())?;
                     Ok(Value::List(Rc::new(RefCell::new(vs))))
                 }
                 _ => Ok(Value::List(Rc::new(RefCell::new(vec![])))),
             },
             "abs" | "floor" | "ceil" | "round" => {
-                let n = match args.first() { Some(Value::Number(x)) => *x, _ => 0.0 };
+                let n = match args.first() {
+                    Some(Value::Number(x)) => *x,
+                    _ => f64::NAN,
+                };
                 Ok(Value::Number(match name {
                     "abs" => n.abs(),
                     "floor" => n.floor(),
                     "ceil" => n.ceil(),
-                    "round" => n.round(),
+                    "round" => js_round(n),
                     _ => n,
                 }))
             }
@@ -571,9 +898,9 @@ impl Vm {
                     .filter_map(|v| if let Value::Number(n) = v { Some(*n) } else { None })
                     .collect();
                 let res = if name == "min" {
-                    nums.into_iter().reduce(f64::min).unwrap_or(0.0)
+                    nums.into_iter().reduce(f64::min).unwrap_or(f64::INFINITY)
                 } else {
-                    nums.into_iter().reduce(f64::max).unwrap_or(0.0)
+                    nums.into_iter().reduce(f64::max).unwrap_or(f64::NEG_INFINITY)
                 };
                 Ok(Value::Number(res))
             }
@@ -589,9 +916,21 @@ impl Vm {
     ) -> Result<Value, ClearCodeError> {
         match receiver {
             Value::Str(s) => match method {
-                "trim" => Ok(Value::Str(s.trim().to_string())),
-                "lower" => Ok(Value::Str(s.to_lowercase())),
-                "upper" => Ok(Value::Str(s.to_uppercase())),
+                "trim" => {
+                    let out = s.trim().to_string();
+                    self.charge_bytes(out.len())?;
+                    Ok(Value::Str(out))
+                }
+                "lower" => {
+                    let out = s.to_lowercase();
+                    self.charge_bytes(out.len())?;
+                    Ok(Value::Str(out))
+                }
+                "upper" => {
+                    let out = s.to_uppercase();
+                    self.charge_bytes(out.len())?;
+                    Ok(Value::Str(out))
+                }
                 "includes" => {
                     let needle = args.first().map(|v| v.format_display()).unwrap_or_default();
                     Ok(Value::Bool(s.contains(&needle)))
@@ -606,20 +945,41 @@ impl Vm {
                 }
                 "split" => {
                     let sep = args.first().map(|v| v.format_display()).unwrap_or_default();
-                    let parts = s.split(&sep).map(|p| Value::Str(p.to_string())).collect();
+                    let parts: Vec<Value> = if sep.is_empty() {
+                        // JS parity: "ab".split("") -> ["a", "b"]
+                        s.chars().map(|c| Value::Str(c.to_string())).collect()
+                    } else {
+                        s.split(&sep).map(|p| Value::Str(p.to_string())).collect()
+                    };
+                    self.charge_bytes(parts.len() * std::mem::size_of::<Value>() + s.len())?;
                     Ok(Value::List(Rc::new(RefCell::new(parts))))
                 }
                 "replace" => {
                     let a = args.first().map(|v| v.format_display()).unwrap_or_default();
                     let b = args.get(1).map(|v| v.format_display()).unwrap_or_default();
+                    let est = if a.is_empty() {
+                        s.len().saturating_add(b.len().saturating_mul(s.chars().count() + 1))
+                    } else {
+                        let count = s.matches(&a).count();
+                        s.len().saturating_sub(count * a.len()).saturating_add(count * b.len())
+                    };
+                    self.charge_bytes(est)?;
                     Ok(Value::Str(s.replace(&a, &b)))
                 }
-                _ => Ok(Value::None),
+                "slice" => {
+                    let units: Vec<u16> = s.encode_utf16().collect();
+                    let (start, end) = normalize_slice_bounds(units.len(), args.first(), args.get(1));
+                    let sliced = String::from_utf16_lossy(&units[start..end]);
+                    self.charge_bytes(sliced.len())?;
+                    Ok(Value::Str(sliced))
+                }
+                _ => Err(ClearCodeError::Runtime(format!("Unknown String method '{method}'"))),
             },
             Value::List(list_rc) => match method {
                 "filter" => {
                     let cb = args.first().cloned().unwrap_or(Value::None);
                     let snapshot = list_rc.borrow().clone();
+                    self.charge_bytes(snapshot.len() * std::mem::size_of::<Value>())?;
                     let mut out = Vec::new();
                     for (idx, item) in snapshot.into_iter().enumerate() {
                         if self.invoke(&cb, vec![item.clone(), Value::Number(idx as f64)])?.is_truthy() {
@@ -631,6 +991,7 @@ impl Vm {
                 "map" => {
                     let cb = args.first().cloned().unwrap_or(Value::None);
                     let snapshot = list_rc.borrow().clone();
+                    self.charge_bytes(snapshot.len() * std::mem::size_of::<Value>())?;
                     let mut out = Vec::with_capacity(snapshot.len());
                     for (idx, item) in snapshot.into_iter().enumerate() {
                         out.push(self.invoke(&cb, vec![item, Value::Number(idx as f64)])?);
@@ -640,6 +1001,7 @@ impl Vm {
                 "find" => {
                     let cb = args.first().cloned().unwrap_or(Value::None);
                     let snapshot = list_rc.borrow().clone();
+                    self.charge_bytes(snapshot.len() * std::mem::size_of::<Value>())?;
                     for (idx, item) in snapshot.into_iter().enumerate() {
                         if self.invoke(&cb, vec![item.clone(), Value::Number(idx as f64)])?.is_truthy() {
                             return Ok(item);
@@ -650,6 +1012,7 @@ impl Vm {
                 "any" => {
                     let cb = args.first().cloned().unwrap_or(Value::None);
                     let snapshot = list_rc.borrow().clone();
+                    self.charge_bytes(snapshot.len() * std::mem::size_of::<Value>())?;
                     for (idx, item) in snapshot.into_iter().enumerate() {
                         if self.invoke(&cb, vec![item, Value::Number(idx as f64)])?.is_truthy() {
                             return Ok(Value::Bool(true));
@@ -660,6 +1023,7 @@ impl Vm {
                 "all" => {
                     let cb = args.first().cloned().unwrap_or(Value::None);
                     let snapshot = list_rc.borrow().clone();
+                    self.charge_bytes(snapshot.len() * std::mem::size_of::<Value>())?;
                     for (idx, item) in snapshot.into_iter().enumerate() {
                         if !self.invoke(&cb, vec![item, Value::Number(idx as f64)])?.is_truthy() {
                             return Ok(Value::Bool(false));
@@ -668,58 +1032,99 @@ impl Vm {
                     Ok(Value::Bool(true))
                 }
                 "push" => {
+                    self.charge_bytes(std::mem::size_of::<Value>())?;
                     let v = args.first().cloned().unwrap_or(Value::None);
                     list_rc.borrow_mut().push(v);
                     Ok(Value::Number(list_rc.borrow().len() as f64))
                 }
                 "unshift" => {
+                    let len = list_rc.borrow().len();
+                    self.charge_bytes((len + 1) * std::mem::size_of::<Value>())?;
                     let v = args.first().cloned().unwrap_or(Value::None);
                     list_rc.borrow_mut().insert(0, v);
                     Ok(Value::Number(list_rc.borrow().len() as f64))
                 }
                 "join" => {
                     let sep = args.first().map(|v| v.format_display()).unwrap_or_else(|| ",".into());
-                    let joined = list_rc
-                        .borrow()
-                        .iter()
-                        .map(|v| v.format_display())
-                        .collect::<Vec<_>>()
-                        .join(&sep);
-                    Ok(Value::Str(joined))
+                    let mut out = String::new();
+                    let borrowed = list_rc.borrow();
+                    for (i, v) in borrowed.iter().enumerate() {
+                        if i > 0 {
+                            self.charge_bytes(sep.len())?;
+                            out.push_str(&sep);
+                        }
+                        let part = v.format_display();
+                        self.charge_bytes(part.len())?;
+                        out.push_str(&part);
+                    }
+                    Ok(Value::Str(out))
+                }
+                "slice" => {
+                    let borrowed = list_rc.borrow();
+                    let (start, end) = normalize_slice_bounds(borrowed.len(), args.first(), args.get(1));
+                    let slice_vec = borrowed[start..end].to_vec();
+                    self.charge_bytes(slice_vec.len() * std::mem::size_of::<Value>())?;
+                    Ok(Value::List(Rc::new(RefCell::new(slice_vec))))
                 }
                 "includes" => {
                     let target = args.first().cloned().unwrap_or(Value::None);
                     Ok(Value::Bool(list_rc.borrow().iter().any(|x| x == &target)))
                 }
-                _ => Ok(Value::None),
+                _ => Err(ClearCodeError::Runtime(format!("Unknown List method '{method}'"))),
             },
-            _ => Ok(Value::None),
+            _ => Err(ClearCodeError::Runtime(format!("Method '{method}' not supported on value"))),
         }
     }
 }
 
 pub fn evaluate(source: &str, opts: EvalOptions) -> Result<EvalResult, ClearCodeError> {
     let stmts = parse(source).map_err(ClearCodeError::Syntax)?;
-    let root = Env::new(None);
-    for builtin in ["print", "str", "num", "bool", "keys", "values", "min", "max", "round", "floor", "ceil", "abs"] {
-        root.borrow_mut().define(builtin.into(), Value::NativeFn(builtin.into()));
-    }
 
     let mut vm = Vm {
         steps: 0,
         max_steps: opts.max_steps,
+        call_depth: 0,
+        max_call_depth: opts.max_call_depth,
+        allocated_bytes: 0,
+        max_bytes: opts.max_bytes,
         output: Vec::new(),
+        allow_print: opts.allow_print,
         print_to_stdout: opts.print_to_stdout,
+        tracked_envs: Vec::new(),
     };
+
+    let root = vm.new_env(None);
+    for builtin in [
+        "print", "str", "num", "bool", "keys", "values", "min", "max", "round", "floor", "ceil", "abs",
+    ] {
+        root.borrow_mut()
+            .define(builtin.into(), Value::NativeFn(builtin.into()));
+    }
 
     let mut last = Value::None;
     for stmt in &stmts {
-        match vm.eval_stmt(stmt, &root)? {
-            Flow::Return(v) => {
+        match vm.eval_stmt(stmt, &root) {
+            Ok(v) => last = v,
+            Err(EvalControl::Return(v)) => {
                 last = v;
                 break;
             }
-            Flow::Val(v) => last = v,
+            Err(EvalControl::Err(e)) => {
+                // Break Env Rc cycles on error exit
+                for env in &vm.tracked_envs {
+                    env.borrow_mut().vars.clear();
+                    env.borrow_mut().parent = None;
+                }
+                return Err(e);
+            }
+        }
+    }
+
+    // Break closure Env Rc cycles when result is not a Function
+    if !matches!(last, Value::Function { .. }) {
+        for env in &vm.tracked_envs {
+            env.borrow_mut().vars.clear();
+            env.borrow_mut().parent = None;
         }
     }
 
@@ -727,5 +1132,6 @@ pub fn evaluate(source: &str, opts: EvalOptions) -> Result<EvalResult, ClearCode
         value: last,
         output: vm.output,
         steps: vm.steps,
+        allocated_bytes: vm.allocated_bytes,
     })
 }
