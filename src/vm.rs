@@ -51,8 +51,8 @@ pub enum Value {
     Str(String),
     Bool(bool),
     None,
-    List(Rc<RefCell<Vec<Value>>>),
-    Object(Rc<RefCell<BTreeMap<String, Value>>>),
+    List(Rc<ListCell>),
+    Object(Rc<ObjectCell>),
     Function {
         params: Vec<String>,
         body: LambdaBody,
@@ -72,56 +72,168 @@ impl fmt::Debug for Value {
     }
 }
 
-impl PartialEq for Value {
-    fn eq(&self, other: &Self) -> bool {
-        let mut seen = HashSet::new();
-        self.eq_inner(other, &mut seen)
+type ListRc = Rc<ListCell>;
+type ObjRc = Rc<ObjectCell>;
+
+/// Storage of a list. Derefs to `RefCell<Vec<Value>>`.
+///
+/// Its `Drop` frees nested lists and objects with a loop, not recursion:
+/// the default drop of a list nested 10,000 levels deep (`l = [l]` in a loop)
+/// overflows the native stack.
+pub struct ListCell(RefCell<Vec<Value>>);
+
+/// Storage of an object. Derefs to `RefCell<BTreeMap<String, Value>>`.
+/// Its `Drop` is iterative, like `ListCell`'s.
+pub struct ObjectCell(RefCell<BTreeMap<String, Value>>);
+
+impl ListCell {
+    pub fn new(items: Vec<Value>) -> Self {
+        Self(RefCell::new(items))
+    }
+}
+
+impl ObjectCell {
+    pub fn new(map: BTreeMap<String, Value>) -> Self {
+        Self(RefCell::new(map))
+    }
+}
+
+impl std::ops::Deref for ListCell {
+    type Target = RefCell<Vec<Value>>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for ObjectCell {
+    type Target = RefCell<BTreeMap<String, Value>>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for ListCell {
+    fn drop(&mut self) {
+        drop_iteratively(std::mem::take(self.0.get_mut()));
+    }
+}
+
+impl Drop for ObjectCell {
+    fn drop(&mut self) {
+        drop_iteratively(std::mem::take(self.0.get_mut()).into_values().collect());
+    }
+}
+
+/// Free `values`. A child list or object that only this value refers to is
+/// emptied into the work list first, so dropping it does not recurse.
+fn drop_iteratively(mut work: Vec<Value>) {
+    while let Some(v) = work.pop() {
+        match v {
+            Value::List(rc) => {
+                if let Ok(cell) = Rc::try_unwrap(rc) {
+                    work.append(&mut cell.0.borrow_mut());
+                }
+            }
+            Value::Object(rc) => {
+                if let Ok(cell) = Rc::try_unwrap(rc) {
+                    work.extend(std::mem::take(&mut *cell.0.borrow_mut()).into_values());
+                }
+            }
+            _ => {}
+        }
     }
 }
 
 impl Value {
-    fn eq_inner(&self, other: &Self, seen: &mut HashSet<(usize, usize)>) -> bool {
-        match (self, other) {
+    pub fn new_list(items: Vec<Value>) -> Value {
+        Value::List(Rc::new(ListCell::new(items)))
+    }
+
+    pub fn new_object(map: BTreeMap<String, Value>) -> Value {
+        Value::Object(Rc::new(ObjectCell::new(map)))
+    }
+}
+
+/// A pair of containers still to compare in `Value::eq`.
+enum EqWork {
+    Lists(ListRc, ListRc),
+    Objects(ObjRc, ObjRc),
+}
+
+/// A container being rendered by `Value::write_display`.
+enum DisplayFrame {
+    List { items: ListRc, next: usize },
+    Object { map: ObjRc, keys: Vec<String>, next: usize },
+}
+
+impl PartialEq for Value {
+    /// Strict structural equality. Uses an explicit work stack, not recursion,
+    /// so values nested thousands of levels deep cannot overflow the native
+    /// stack. A pair of containers already being compared counts as equal, which
+    /// makes cyclic values terminate and visits each pair at most once.
+    fn eq(&self, other: &Self) -> bool {
+        let mut seen: HashSet<(usize, usize)> = HashSet::new();
+        let mut work: Vec<EqWork> = Vec::new();
+        if !Value::eq_shallow(self, other, &mut seen, &mut work) {
+            return false;
+        }
+        while let Some(item) = work.pop() {
+            match item {
+                EqWork::Lists(a, b) => {
+                    let (a, b) = (a.borrow(), b.borrow());
+                    if a.len() != b.len() {
+                        return false;
+                    }
+                    for (x, y) in a.iter().zip(b.iter()) {
+                        if !Value::eq_shallow(x, y, &mut seen, &mut work) {
+                            return false;
+                        }
+                    }
+                }
+                EqWork::Objects(a, b) => {
+                    let (a, b) = (a.borrow(), b.borrow());
+                    if a.len() != b.len() {
+                        return false;
+                    }
+                    for (k, x) in a.iter() {
+                        match b.get(k) {
+                            Some(y) if Value::eq_shallow(x, y, &mut seen, &mut work) => {}
+                            _ => return false,
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+}
+
+impl Value {
+    /// Compare scalars now; queue container pairs on `work`.
+    fn eq_shallow(
+        a: &Value,
+        b: &Value,
+        seen: &mut HashSet<(usize, usize)>,
+        work: &mut Vec<EqWork>,
+    ) -> bool {
+        match (a, b) {
             (Value::Number(a), Value::Number(b)) => a == b,
             (Value::Str(a), Value::Str(b)) => a == b,
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::None, Value::None) => true,
             (Value::List(a), Value::List(b)) => {
-                let pa = Rc::as_ptr(a) as usize;
-                let pb = Rc::as_ptr(b) as usize;
-                if pa == pb {
-                    return true;
+                let key = (Rc::as_ptr(a) as usize, Rc::as_ptr(b) as usize);
+                if key.0 != key.1 && seen.insert(key) {
+                    work.push(EqWork::Lists(Rc::clone(a), Rc::clone(b)));
                 }
-                if !seen.insert((pa, pb)) {
-                    return true;
-                }
-                let a_ref = a.borrow();
-                let b_ref = b.borrow();
-                if a_ref.len() != b_ref.len() {
-                    return false;
-                }
-                a_ref
-                    .iter()
-                    .zip(b_ref.iter())
-                    .all(|(x, y)| x.eq_inner(y, seen))
+                true
             }
             (Value::Object(a), Value::Object(b)) => {
-                let pa = Rc::as_ptr(a) as usize;
-                let pb = Rc::as_ptr(b) as usize;
-                if pa == pb {
-                    return true;
+                let key = (Rc::as_ptr(a) as usize, Rc::as_ptr(b) as usize);
+                if key.0 != key.1 && seen.insert(key) {
+                    work.push(EqWork::Objects(Rc::clone(a), Rc::clone(b)));
                 }
-                if !seen.insert((pa, pb)) {
-                    return true;
-                }
-                let a_ref = a.borrow();
-                let b_ref = b.borrow();
-                if a_ref.len() != b_ref.len() {
-                    return false;
-                }
-                a_ref.iter().all(|(k, v)| {
-                    b_ref.get(k).map_or(false, |bv| v.eq_inner(bv, seen))
-                })
+                true
             }
             _ => false, // Strict equality — never loose coercion!
         }
@@ -139,17 +251,82 @@ impl Value {
 
     pub fn format_display(&self) -> String {
         let mut out = String::new();
-        let mut seen = HashSet::new();
-        self.write_display(&mut out, &mut seen, usize::MAX);
+        self.write_display(&mut out, usize::MAX);
         out
     }
 
     /// Render into `out`, stopping as soon as `out` grows past `limit` bytes.
-    /// Returns `false` if the limit was exceeded. Every list/object visited
-    /// appends at least two bytes, so the work done is bounded by `limit`
-    /// even for values that share sub-lists (DAGs) and would expand exponentially.
-    fn write_display(&self, out: &mut String, seen: &mut HashSet<usize>, limit: usize) -> bool {
-        match self {
+    /// Returns `false` if the limit was exceeded.
+    ///
+    /// Uses an explicit stack, not recursion, so deeply nested values cannot
+    /// overflow the native stack. Every list or object visited appends at
+    /// least two bytes, so the work done is bounded by `limit` even for values
+    /// that share sub-lists and would expand exponentially.
+    fn write_display(&self, out: &mut String, limit: usize) -> bool {
+        let mut seen: HashSet<usize> = HashSet::new();
+        let mut stack: Vec<DisplayFrame> = Vec::new();
+        if !Value::open_display(self, out, &mut seen, &mut stack, limit) {
+            return false;
+        }
+        while let Some(frame) = stack.last_mut() {
+            if out.len() > limit {
+                return false;
+            }
+            let child = match frame {
+                DisplayFrame::List { items, next } => {
+                    let child = items.borrow().get(*next).cloned();
+                    match child {
+                        Some(child) => {
+                            if *next > 0 {
+                                out.push_str(", ");
+                            }
+                            *next += 1;
+                            child
+                        }
+                        None => {
+                            out.push(']');
+                            seen.remove(&(Rc::as_ptr(items) as usize));
+                            stack.pop();
+                            continue;
+                        }
+                    }
+                }
+                DisplayFrame::Object { map, keys, next } => {
+                    let Some(key) = keys.get(*next) else {
+                        out.push_str(" }");
+                        seen.remove(&(Rc::as_ptr(map) as usize));
+                        stack.pop();
+                        continue;
+                    };
+                    if *next > 0 {
+                        out.push_str(", ");
+                    }
+                    if out.len().saturating_add(key.len()) > limit {
+                        return false;
+                    }
+                    out.push_str(key);
+                    out.push_str(": ");
+                    *next += 1;
+                    map.borrow().get(key.as_str()).cloned().unwrap_or(Value::None)
+                }
+            };
+            if !Value::open_display(&child, out, &mut seen, &mut stack, limit) {
+                return false;
+            }
+        }
+        out.len() <= limit
+    }
+
+    /// Write a scalar, or open a container: write its opening bracket and push
+    /// a frame. A container already open further up the stack is a cycle.
+    fn open_display(
+        v: &Value,
+        out: &mut String,
+        seen: &mut HashSet<usize>,
+        stack: &mut Vec<DisplayFrame>,
+        limit: usize,
+    ) -> bool {
+        match v {
             Value::None => out.push_str("none"),
             Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
             Value::Number(n) => out.push_str(&format_js_number(*n)),
@@ -160,49 +337,73 @@ impl Value {
                 out.push_str(s);
             }
             Value::List(items) => {
-                let ptr = Rc::as_ptr(items) as usize;
-                if !seen.insert(ptr) {
+                if seen.insert(Rc::as_ptr(items) as usize) {
+                    out.push('[');
+                    stack.push(DisplayFrame::List { items: Rc::clone(items), next: 0 });
+                } else {
                     out.push_str("[Circular]");
-                    return out.len() <= limit;
                 }
-                out.push('[');
-                for (i, v) in items.borrow().iter().enumerate() {
-                    if i > 0 {
-                        out.push_str(", ");
-                    }
-                    if out.len() > limit || !v.write_display(out, seen, limit) {
-                        return false;
-                    }
-                }
-                out.push(']');
-                seen.remove(&ptr);
             }
             Value::Object(map) => {
-                let ptr = Rc::as_ptr(map) as usize;
-                if !seen.insert(ptr) {
+                if seen.insert(Rc::as_ptr(map) as usize) {
+                    out.push_str("{ ");
+                    let keys = map.borrow().keys().cloned().collect();
+                    stack.push(DisplayFrame::Object { map: Rc::clone(map), keys, next: 0 });
+                } else {
                     out.push_str("{Circular}");
-                    return out.len() <= limit;
                 }
-                out.push_str("{ ");
-                for (i, (k, v)) in map.borrow().iter().enumerate() {
-                    if i > 0 {
-                        out.push_str(", ");
-                    }
-                    if out.len().saturating_add(k.len()) > limit {
-                        return false;
-                    }
-                    out.push_str(k);
-                    out.push_str(": ");
-                    if !v.write_display(out, seen, limit) {
-                        return false;
-                    }
-                }
-                out.push_str(" }");
-                seen.remove(&ptr);
             }
             Value::Function { .. } | Value::NativeFn(_) | Value::BoundMethod { .. } => out.push_str("<fn>"),
         }
         out.len() <= limit
+    }
+}
+
+fn is_even_digit(d: u8) -> bool {
+    matches!(d, b'0' | b'2' | b'4' | b'6' | b'8')
+}
+
+/// Rust and JS both print the fewest digits that round-trip. When two such
+/// digit strings are equally close to `x` (x lies exactly halfway between
+/// them, e.g. 744106116989913.25), ECMAScript picks the one whose last digit is
+/// even; Rust rounds up. Return the even one in that case.
+fn js_tie_to_even(x: f64, digits: String, exp: i32) -> String {
+    let k = digits.len();
+    // Two different decimals of 15 or fewer digits are always more than one
+    // ulp apart, so they cannot both round-trip: a tie needs 16+ digits.
+    if k < 16 || is_even_digit(digits.as_bytes()[k - 1]) {
+        return digits;
+    }
+    // The exact decimal value of `x` (at most 767 significant digits).
+    let exact = format!("{x:.800e}");
+    let (mantissa, exact_exp) = exact.split_once('e').expect("has exponent");
+    if exact_exp.parse::<i32>().ok() != Some(exp) {
+        return digits;
+    }
+    let exact_digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let exact_digits = exact_digits.trim_end_matches('0');
+    // A tie: exactly one more digit than the shortest form, and it is a 5.
+    if exact_digits.len() != k + 1 || !exact_digits.ends_with('5') {
+        return digits;
+    }
+    let lower = &exact_digits[..k];
+    let other = if digits == lower {
+        // Rust rounded down to an odd digit; the alternative is one unit up.
+        let last = lower.as_bytes()[k - 1] - b'0';
+        if last == 9 {
+            return digits; // the alternative would carry; never even anyway
+        }
+        format!("{}{}", &lower[..k - 1], last + 1)
+    } else {
+        lower.to_string()
+    };
+    let round_trips = format!("{}.{}e{exp}", &other[..1], &other[1..])
+        .parse::<f64>()
+        .is_ok_and(|y| y == x);
+    if round_trips && is_even_digit(other.as_bytes()[k - 1]) {
+        other
+    } else {
+        digits
     }
 }
 
@@ -221,10 +422,37 @@ fn format_js_number(n: f64) -> String {
     if n == 0.0 {
         return "0".into();
     }
-    if n.fract() == 0.0 && n.abs() < 1e15 {
-        format!("{}", n as i64)
+    // Fast path: integers below 2^53 are exact, and JS prints all their digits.
+    if n.fract() == 0.0 && n.abs() < 9007199254740992.0 {
+        return (n as i64).to_string();
+    }
+    // ECMAScript Number::toString(10). Rust's `{:e}` gives the shortest digits
+    // that round-trip, as JS requires; only the layout differs.
+    let sci = format!("{:e}", n.abs()); // e.g. "1.2345e-7", "1e21"
+    let (mantissa, exp) = sci.split_once('e').expect("`{:e}` always has an exponent");
+    let exp = exp.parse::<i32>().expect("`{:e}` exponent is an integer");
+    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let digits = js_tie_to_even(n.abs(), digits, exp);
+    let k = digits.len() as i32;
+    // Decimal point position: the value is 0.<digits> x 10^point.
+    let point = exp + 1;
+    let body = if k <= point && point <= 21 {
+        format!("{digits}{}", "0".repeat((point - k) as usize))
+    } else if 0 < point && point <= 21 {
+        let (int, frac) = digits.split_at(point as usize);
+        format!("{int}.{frac}")
+    } else if -6 < point && point <= 0 {
+        format!("0.{}{digits}", "0".repeat((-point) as usize))
     } else {
-        n.to_string()
+        let (first, rest) = digits.split_at(1);
+        let frac = if rest.is_empty() { String::new() } else { format!(".{rest}") };
+        let e = point - 1;
+        format!("{first}{frac}e{}{}", if e >= 0 { "+" } else { "-" }, e.abs())
+    };
+    if n < 0.0 {
+        format!("-{body}")
+    } else {
+        body
     }
 }
 
@@ -233,10 +461,18 @@ fn js_round(n: f64) -> f64 {
     if n.is_nan() || n.is_infinite() || n == 0.0 {
         return n;
     }
-    if n >= -0.5 && n < 0.0 {
+    if (-0.5..0.0).contains(&n) {
         return -0.0;
     }
-    (n + 0.5).floor()
+    // `n - floor(n)` is exact for every f64. The textbook `(n + 0.5).floor()`
+    // is not: the addition rounds, so round(0.49999999999999994) gave 1 and
+    // round(4503599627370497) gave 4503599627370498.
+    let floor = n.floor();
+    if n - floor >= 0.5 {
+        floor + 1.0
+    } else {
+        floor
+    }
 }
 
 /// Compute JS-style slice bounds `(start, end)` for a collection of length `len`.
@@ -306,6 +542,9 @@ impl Env {
 pub struct EvalOptions {
     pub max_steps: usize,
     pub max_call_depth: usize,
+    /// Cumulative allocation budget for one evaluation (SPEC §7.3): every
+    /// allocation adds to it and freed memory is not subtracted, so the limit
+    /// is deterministic across VMs. Each `evaluate` call starts at zero.
     pub max_bytes: usize,
     pub allow_print: bool,
     pub print_to_stdout: bool,
@@ -359,6 +598,21 @@ fn is_blocked_prop(prop: &str) -> bool {
 }
 
 impl Vm {
+    fn new(opts: &EvalOptions) -> Self {
+        Vm {
+            steps: 0,
+            max_steps: opts.max_steps,
+            call_depth: 0,
+            max_call_depth: opts.max_call_depth,
+            allocated_bytes: 0,
+            max_bytes: opts.max_bytes,
+            output: Vec::new(),
+            allow_print: opts.allow_print,
+            print_to_stdout: opts.print_to_stdout,
+            tracked_envs: Vec::new(),
+        }
+    }
+
     fn new_env(&mut self, parent: Option<Rc<RefCell<Env>>>) -> Rc<RefCell<Env>> {
         let env = Env::new(parent);
         self.tracked_envs.push(Rc::clone(&env));
@@ -379,8 +633,7 @@ impl Vm {
     fn display(&self, v: &Value) -> Result<String, ClearCodeError> {
         let limit = self.max_bytes.saturating_sub(self.allocated_bytes);
         let mut out = String::new();
-        let mut seen = HashSet::new();
-        if v.write_display(&mut out, &mut seen, limit) {
+        if v.write_display(&mut out, limit) {
             Ok(out)
         } else {
             Err(ClearCodeError::MemoryLimitExceeded(self.max_bytes))
@@ -568,7 +821,7 @@ impl Vm {
                 for it in items {
                     vals.push(self.eval_expr(it, env)?);
                 }
-                Ok(Value::List(Rc::new(RefCell::new(vals))))
+                Ok(Value::new_list(vals))
             }
             Expr::Object(entries) => {
                 self.charge_bytes(entries.len() * 64)?;
@@ -582,7 +835,7 @@ impl Vm {
                     }
                     map.insert(k.clone(), self.eval_expr(v, env)?);
                 }
-                Ok(Value::Object(Rc::new(RefCell::new(map))))
+                Ok(Value::new_object(map))
             }
             Expr::Lambda { params, body } => Ok(Value::Function {
                 params: params.clone(),
@@ -920,17 +1173,17 @@ impl Vm {
                 Some(Value::Object(m)) => {
                     let ks: Vec<Value> = m.borrow().keys().cloned().map(Value::Str).collect();
                     self.charge_bytes(ks.len() * std::mem::size_of::<Value>())?;
-                    Ok(Value::List(Rc::new(RefCell::new(ks))))
+                    Ok(Value::new_list(ks))
                 }
-                _ => Ok(Value::List(Rc::new(RefCell::new(vec![])))),
+                _ => Ok(Value::new_list(vec![])),
             },
             "values" => match args.first() {
                 Some(Value::Object(m)) => {
                     let vs: Vec<Value> = m.borrow().values().cloned().collect();
                     self.charge_bytes(vs.len() * std::mem::size_of::<Value>())?;
-                    Ok(Value::List(Rc::new(RefCell::new(vs))))
+                    Ok(Value::new_list(vs))
                 }
-                _ => Ok(Value::List(Rc::new(RefCell::new(vec![])))),
+                _ => Ok(Value::new_list(vec![])),
             },
             "abs" | "floor" | "ceil" | "round" => {
                 let n = match args.first() {
@@ -1005,7 +1258,7 @@ impl Vm {
                         s.split(&sep).map(|p| Value::Str(p.to_string())).collect()
                     };
                     self.charge_bytes(parts.len() * std::mem::size_of::<Value>() + s.len())?;
-                    Ok(Value::List(Rc::new(RefCell::new(parts))))
+                    Ok(Value::new_list(parts))
                 }
                 "replace" => {
                     let a = self.display_arg(&args, 0)?;
@@ -1039,7 +1292,7 @@ impl Vm {
                             out.push(item);
                         }
                     }
-                    Ok(Value::List(Rc::new(RefCell::new(out))))
+                    Ok(Value::new_list(out))
                 }
                 "map" => {
                     let cb = args.first().cloned().unwrap_or(Value::None);
@@ -1049,7 +1302,7 @@ impl Vm {
                     for (idx, item) in snapshot.into_iter().enumerate() {
                         out.push(self.invoke(&cb, vec![item, Value::Number(idx as f64)])?);
                     }
-                    Ok(Value::List(Rc::new(RefCell::new(out))))
+                    Ok(Value::new_list(out))
                 }
                 "find" => {
                     let cb = args.first().cloned().unwrap_or(Value::None);
@@ -1120,7 +1373,7 @@ impl Vm {
                     let (start, end) = normalize_slice_bounds(borrowed.len(), args.first(), args.get(1));
                     let slice_vec = borrowed[start..end].to_vec();
                     self.charge_bytes(slice_vec.len() * std::mem::size_of::<Value>())?;
-                    Ok(Value::List(Rc::new(RefCell::new(slice_vec))))
+                    Ok(Value::new_list(slice_vec))
                 }
                 "includes" => {
                     let target = args.first().cloned().unwrap_or(Value::None);
@@ -1133,21 +1386,80 @@ impl Vm {
     }
 }
 
+/// A reference that `reachable_envs` still has to visit.
+enum Reach {
+    List(ListRc),
+    Object(ObjRc),
+    Env(Rc<RefCell<Env>>),
+}
+
+/// The addresses of every environment `root` can reach through closures,
+/// bound-method receivers, list and object contents, and environment
+/// variables and parents. Uses a loop, so deep or cyclic values are safe.
+fn reachable_envs(root: &Value) -> HashSet<usize> {
+    fn push(v: &Value, work: &mut Vec<Reach>) {
+        match v {
+            Value::List(l) => work.push(Reach::List(Rc::clone(l))),
+            Value::Object(o) => work.push(Reach::Object(Rc::clone(o))),
+            Value::Function { closure, .. } => work.push(Reach::Env(Rc::clone(closure))),
+            Value::BoundMethod { receiver, .. } => push(receiver, work),
+            _ => {}
+        }
+    }
+
+    let mut envs = HashSet::new();
+    let mut containers = HashSet::new();
+    let mut work = Vec::new();
+    push(root, &mut work);
+    while let Some(item) = work.pop() {
+        match item {
+            Reach::List(l) => {
+                if containers.insert(Rc::as_ptr(&l) as usize) {
+                    for v in l.borrow().iter() {
+                        push(v, &mut work);
+                    }
+                }
+            }
+            Reach::Object(o) => {
+                if containers.insert(Rc::as_ptr(&o) as usize) {
+                    for v in o.borrow().values() {
+                        push(v, &mut work);
+                    }
+                }
+            }
+            Reach::Env(e) => {
+                if envs.insert(Rc::as_ptr(&e) as usize) {
+                    let env = e.borrow();
+                    for v in env.vars.values() {
+                        push(v, &mut work);
+                    }
+                    if let Some(parent) = &env.parent {
+                        work.push(Reach::Env(Rc::clone(parent)));
+                    }
+                }
+            }
+        }
+    }
+    envs
+}
+
+/// Clear every environment in `envs` that `result` cannot reach, which frees
+/// closure <-> environment reference cycles among them.
+fn break_unreachable_cycles(envs: &[Rc<RefCell<Env>>], result: &Value) {
+    let keep = reachable_envs(result);
+    for env in envs {
+        if !keep.contains(&(Rc::as_ptr(env) as usize)) {
+            let mut env = env.borrow_mut();
+            env.vars.clear();
+            env.parent = None;
+        }
+    }
+}
+
 pub fn evaluate(source: &str, opts: EvalOptions) -> Result<EvalResult, ClearCodeError> {
     let stmts = parse(source).map_err(ClearCodeError::Syntax)?;
 
-    let mut vm = Vm {
-        steps: 0,
-        max_steps: opts.max_steps,
-        call_depth: 0,
-        max_call_depth: opts.max_call_depth,
-        allocated_bytes: 0,
-        max_bytes: opts.max_bytes,
-        output: Vec::new(),
-        allow_print: opts.allow_print,
-        print_to_stdout: opts.print_to_stdout,
-        tracked_envs: Vec::new(),
-    };
+    let mut vm = Vm::new(&opts);
 
     let root = vm.new_env(None);
     for builtin in [
@@ -1176,13 +1488,10 @@ pub fn evaluate(source: &str, opts: EvalOptions) -> Result<EvalResult, ClearCode
         }
     }
 
-    // Break closure Env Rc cycles when result is not a Function
-    if !matches!(last, Value::Function { .. }) {
-        for env in &vm.tracked_envs {
-            env.borrow_mut().vars.clear();
-            env.borrow_mut().parent = None;
-        }
-    }
+    // Break closure Env Rc cycles, but only in environments the result cannot
+    // reach. A returned closure, or a list or object that holds one, keeps
+    // every environment it needs, so the host can still call it.
+    break_unreachable_cycles(&vm.tracked_envs, &last);
 
     Ok(EvalResult {
         value: last,
@@ -1190,4 +1499,119 @@ pub fn evaluate(source: &str, opts: EvalOptions) -> Result<EvalResult, ClearCode
         steps: vm.steps,
         allocated_bytes: vm.allocated_bytes,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Evaluate `src`, then call the function found at `path` in the result
+    /// (as the host would) with a fresh VM.
+    fn call_returned(src: &str, path: &[&str]) -> Result<Value, ClearCodeError> {
+        let result = evaluate(src, EvalOptions::default())?;
+        let mut f = result.value.clone();
+        for key in path {
+            f = match (&f, key.parse::<usize>()) {
+                (Value::List(l), Ok(i)) => l.borrow()[i].clone(),
+                (Value::Object(o), _) => o.borrow()[*key].clone(),
+                _ => panic!("no '{key}' in {:?}", f),
+            };
+        }
+        let mut vm = Vm::new(&EvalOptions::default());
+        vm.invoke(&f, vec![])
+    }
+
+    #[test]
+    fn closure_in_returned_object_keeps_its_variables() {
+        // Before: every environment was cleared unless the result itself was a
+        // function, so this failed with "Unknown variable 'c'".
+        let v = call_returned("let c = 41\n{ get: () => c + 1 }", &["get"]).unwrap();
+        assert_eq!(v, Value::Number(42.0));
+    }
+
+    #[test]
+    fn closures_in_returned_list_keep_their_call_environments() {
+        let src = "fn make(n) {\n  let twice = n * 2\n  return () => twice\n}\n[make(1), make(5)]";
+        assert_eq!(call_returned(src, &["1"]).unwrap(), Value::Number(10.0));
+        assert_eq!(call_returned(src, &["0"]).unwrap(), Value::Number(2.0));
+    }
+
+    #[test]
+    fn cyclic_result_with_closure_terminates_and_stays_callable() {
+        let src = "let o = { n: 7 }\no.me = o\no.f = () => o.me.me.n\no";
+        assert_eq!(call_returned(src, &["f"]).unwrap(), Value::Number(7.0));
+    }
+
+    #[test]
+    fn unreachable_closure_cycles_are_freed_and_reachable_ones_kept() {
+        let func = |env: &Rc<RefCell<Env>>| Value::Function {
+            params: vec![],
+            body: LambdaBody::Expr(Box::new(Expr::Literal(Literal::None))),
+            closure: Rc::clone(env),
+            is_lambda: true,
+        };
+        // Two environments, each holding a closure over itself: a cycle each.
+        let kept = Env::new(None);
+        let dropped = Env::new(None);
+        kept.borrow_mut().define("f".into(), func(&kept));
+        dropped.borrow_mut().define("f".into(), func(&dropped));
+        let (kept_weak, dropped_weak) = (Rc::downgrade(&kept), Rc::downgrade(&dropped));
+
+        let result = func(&kept);
+        break_unreachable_cycles(&[kept, dropped], &result);
+
+        assert!(dropped_weak.upgrade().is_none(), "unreachable cycle was not freed");
+        let kept = kept_weak.upgrade().expect("reachable environment was freed");
+        assert!(kept.borrow().get("f").is_ok(), "reachable environment was cleared");
+    }
+
+    #[test]
+    fn numbers_format_like_javascript() {
+        // Expected strings are what `String(x)` gives in JavaScript.
+        let cases: [(f64, &str); 19] = [
+            // Exact ties between two shortest forms round to the even digit.
+            // (Written as sums so the literals hold exactly the tie values.)
+            (744106116989913.0 + 0.25, "744106116989913.2"),
+            (29530311387535.0 + 0.8125, "29530311387535.812"),
+            (100.0, "100"),
+            (123.456, "123.456"),
+            (-1.5, "-1.5"),
+            (0.1 + 0.2, "0.30000000000000004"),
+            (9007199254740992.0, "9007199254740992"),
+            (1e20, "100000000000000000000"),
+            (123456789012345680000.0, "123456789012345680000"),
+            (1e21, "1e+21"),
+            (-1e21, "-1e+21"),
+            (1.5e300, "1.5e+300"),
+            (f64::MAX, "1.7976931348623157e+308"),
+            (0.000001, "0.000001"),
+            (0.0000015, "0.0000015"),
+            (1e-7, "1e-7"),
+            (-1.5e-7, "-1.5e-7"),
+            (5e-324, "5e-324"),
+            (-0.0, "0"),
+        ];
+        for (n, want) in cases {
+            assert_eq!(format_js_number(n), want, "format of {n:e}");
+        }
+    }
+
+    #[test]
+    fn round_matches_javascript_math_round() {
+        // Expected values are what `Math.round(x)` gives in JavaScript.
+        let cases: [(f64, f64); 8] = [
+            (2.5, 3.0),
+            (-2.5, -2.0),
+            (0.49999999999999994, 0.0),
+            (4503599627370497.0, 4503599627370497.0),
+            (-4503599627370497.0, -4503599627370497.0),
+            (1.5, 2.0),
+            (-1.5, -1.0),
+            (-0.7, -1.0),
+        ];
+        for (n, want) in cases {
+            assert_eq!(js_round(n), want, "round({n})");
+        }
+        assert!(js_round(-0.3).is_sign_negative(), "round(-0.3) is -0 in JS");
+    }
 }

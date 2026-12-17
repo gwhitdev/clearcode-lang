@@ -35,6 +35,7 @@ impl JsonVal {
             JsonVal::Num(n) => Value::Number(*n),
             JsonVal::Bool(b) => Value::Bool(*b),
             JsonVal::Null => Value::None,
+            JsonVal::Arr(items) => Value::new_list(items.iter().map(|v| v.to_clearcode_value()).collect()),
             other => panic!("Unsupported expected JSON value in conformance test: {other:?}"),
         }
     }
@@ -134,7 +135,15 @@ impl<'a> JsonParser<'a> {
                 }
                 self.pos += 1;
             } else {
-                let ch = std::str::from_utf8(&self.bytes[self.pos..])
+                // Decode one UTF-8 character. (Validating the whole rest of the
+                // file for every character made parsing quadratic.)
+                let width = match self.bytes[self.pos] {
+                    b if b < 0x80 => 1,
+                    b if b >= 0xF0 => 4,
+                    b if b >= 0xE0 => 3,
+                    _ => 2,
+                };
+                let ch = std::str::from_utf8(&self.bytes[self.pos..self.pos + width])
                     .unwrap()
                     .chars()
                     .next()

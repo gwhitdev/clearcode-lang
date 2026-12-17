@@ -43,6 +43,25 @@ true    false   none    and     or      not
 ```
 *(Both `&&`/`||`/`!` and plain-English `and`/`or`/`not` are accepted as logical operators so both beginners and experienced programmers feel immediately at home.)*
 
+### 2.4 Line Breaks
+A line break ends a statement. A statement continues onto the next line only in these cases:
+- The line ends with a binary operator (`+`, `and`, `??`, `==`, ...), `=` or a compound assignment, `=>`, `?` or `:` of a ternary, or `,`.
+- The line ends inside an open `(`, `[` or `{` of a call, list, object or block.
+- The next line starts with `.` or `?.` (method chains), `:` (the rest of a ternary), or `else` (after the `}` of an `if`).
+
+A line that starts with any other binary operator is a `SyntaxError`. `-` is the exception, because it is also unary: a line that starts with `-1` is a new statement.
+
+```clear
+let total = price +
+  tax                        // continues: the line ends with `+`
+let names = users
+  .filter(u => u.active)     // continues: the line starts with `.`
+let a = 1
+-1                           // a new statement; `a` stays 1
+let b = 1
++ 2                          // SyntaxError: put `+` at the end of the line above
+```
+
 ---
 
 ## 3. Variables, Functions & Expressions
@@ -150,8 +169,8 @@ Every ClearCode VM (JS, Rust, WASM) implements this exact minimal standard libra
 Every compliant ClearCode VM **must** enforce:
 1. **Step Budget** (`maxSteps`, default `100_000`, size-weighted for large allocations): Aborts infinite loops deterministically with `ClearCodeLimitError`.
 2. **Call-Depth Limit** (`maxCallDepth`, default `64`): Prevents native stack overflow from deep recursion.
-3. **Memory / Byte Budget** (`maxBytes`, default `16 MiB`): Prevents string/list allocation bombs from exhausting host RAM. Converting a value to a string (interpolation, `str`, `print`, `+`, `join`) stops with `ClearCodeLimitError` as soon as the text would exceed the remaining budget, so lists that share sub-lists cannot expand exponentially.
-4. **Cycle-Safe Printing & Equality**: Self-referencing lists/objects format as `[Circular]` / `{Circular}` and compare safely without overflowing the native stack.
+3. **Memory / Byte Budget** (`maxBytes`, default `16 MiB`): Prevents string/list allocation bombs from exhausting host RAM. The budget is **cumulative for one evaluation**, like `maxSteps`: every allocation adds to it, and memory that becomes free is not subtracted. This makes the limit deterministic, so every VM stops a program at the same point. (Measuring live memory would depend on when each VM's garbage collector frees memory.) A program that allocates and discards 2 MiB nine times fails even though it never holds more than 2 MiB. A host that runs long-lived reactive code gets a fresh budget for each evaluation, for example one per event. The exact byte cost of each allocation is implementation-defined. Converting a value to a string (interpolation, `str`, `print`, `+`, `join`) stops with `ClearCodeLimitError` as soon as the text would exceed the remaining budget, so lists that share sub-lists cannot expand exponentially.
+4. **Cycle-Safe and Depth-Safe Printing & Equality**: Self-referencing lists/objects format as `[Circular]` / `{Circular}` and compare safely without overflowing the native stack. Printing, equality and freeing of values must not recurse once per nesting level: a list built by `l = [l]` in a loop can be tens of thousands of levels deep within the step budget.
 5. **Nesting Limit** (fixed at `256`, not configurable): Source whose blocks or expressions nest deeper than 256 levels is rejected with a `SyntaxError` before it runs. Nesting counts parentheses, lists, objects, blocks, `else if` links, lambdas, call arguments, unary prefixes, assignment chains, string interpolation, and each operator in a chain such as `1 + 1 + 1`.
 6. **Capability-Gated I/O**: `print(v)` is disabled by default unless `allowPrint` is explicitly granted by the host.
 7. **Strict Equality & No Prototype Traversal**: `==` never coerces `"0" == false` or `"" == 0`, and `__proto__`, `constructor`, `prototype` are blocked.
@@ -162,10 +181,12 @@ Every compliant ClearCode VM **must** enforce:
 
 To guarantee identical results across every VM:
 - **Numbers**: IEEE-754 `f64` (supports scientific notation `1e3`, `1.5e-2`). `1 / 0` formats as `"Infinity"`, `-1 / 0` as `"-Infinity"`, `NaN` as `"NaN"`, `-0.0` as `"0"`.
+- **Number to string**: Exactly JS `Number.prototype.toString()`: the fewest digits that convert back to the same number, and an exact tie between two such forms takes the even last digit (`744106116989913.25` gives `"744106116989913.2"`). Exponent notation is used from `1e21` up and below `1e-6`: `str(1e21) == "1e+21"`, `str(0.000001) == "0.000001"`, `str(1e-7) == "1e-7"`.
 - **`round(n)`**: Ties round toward `+Infinity` (JS `Math.round` semantics: `round(-2.5) == -2`).
 - **`num(v)`**: `num(true) == 1`, `num(false) == 0`, `num(none) == 0`, `num("") == 0`, `num(" 42 ") == 42`, invalid strings return `NaN`.
 - **`min()` / `max()`**: With no numeric arguments, `min()` returns `Infinity` and `max()` returns `-Infinity`.
 - **Strings**: `.length` and `.slice(start, end?)` operate on UTF-16 code units (JS parity: `"😀".length == 2`). `"ab".split("")` returns `["a", "b"]`.
+- **Strings are always well-formed**: A string never holds half of a UTF-16 surrogate pair. When `.slice` cuts a pair (an emoji, for example), each half that is cut off becomes U+FFFD `�`: `"😀abc".slice(1, 3) == "�a"`. A JS VM gets this result from `String.prototype.toWellFormed()`.
 - **Indexing**: Negative, fractional, or out-of-bounds list reads return `none`. Unknown properties/methods on `String` and `List` throw a runtime error.
 - **Block Expressions**: Both `match` block arms and lambda blocks evaluate to their last expression when no explicit `return` is executed; `return` inside a `match` arm exits the enclosing function.
 
