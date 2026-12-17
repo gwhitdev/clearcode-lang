@@ -1,0 +1,37 @@
+[
+  {
+    "name": "Arithmetic, durations, and operator precedence",
+    "code": "let wait = 150ms\nlet cache = 30s\nwait + cache + 2 * 5",
+    "expect": 30160
+  },
+  {
+    "name": "String interpolation with expressions",
+    "code": "let name = \"ClearCode\"\nlet ver = 1\n\"Welcome to {name} v{ver}!\"",
+    "expect": "Welcome to ClearCode v1!"
+  },
+  {
+    "name": "Strict equality (no JS loose coercion traps)",
+    "code": "(\"0\" == 0) or (\"\" == false) or (none == 0)",
+    "expect": false
+  },
+  {
+    "name": "Plain-English logical operators (and / or / not) and nullish ??",
+    "code": "let user = { name: none }\nlet ok = true and not false\nok ? (user.name ?? \"Guest\") : \"No\"",
+    "expect": "Guest"
+  },
+  {
+    "name": "Functions, lambdas, and portable list/string stdlib",
+    "code": "let items = [\"  Apple \", \"banana\", \"Apricot\"]\nitems.map(s => s.trim().lower()).filter(s => s.startsWith(\"a\")).join(\", \")",
+    "expect": "apple, apricot"
+  },
+  {
+    "name": "Paren-free if/else and for ... in loop",
+    "code": "let nums = [1, 2, 3, 4, 5]\nlet sum = 0\nfor n in nums {\n  if n % 2 == 0 { sum += n }\n}\nsum",
+    "expect": 6
+  },
+  {
+    "name": "Match expression with wildcard",
+    "code": "let code = 404\nmatch code {\n  200 => \"OK\"\n  404 => \"Not Found\"\n  _ => \"Other\"\n}",
+    "expect": "Not Found"
+  }
+]

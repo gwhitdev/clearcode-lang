@@ -1,0 +1,19 @@
+// hello.clear — ClearCode v0.1 demo
+let tasks = [
+  { id: "1", text: "Learn ClearCode", done: true },
+  { id: "2", text: "Build a ClearUI app", done: false },
+  { id: "3", text: "Run it natively in ClearView", done: false }
+]
+
+fn remaining(list) {
+  return list.filter(t => !t.done).length
+}
+
+let left = remaining(tasks)
+let status = match left {
+  0 => "All caught up!"
+  1 => "Just 1 task left"
+  _ => "You have {left} tasks left to do!"
+}
+
+print(status)
