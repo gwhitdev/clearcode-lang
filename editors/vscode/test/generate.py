@@ -39,6 +39,9 @@ CASES = [
     ("/* block", []),
     ("   comment */ let after = 1", [("   comment */", "comment.block.clear"), (" let", "storage.type.clear", 1)]),
     ("match code { _ => 1 }", [("match", "keyword.control.clear"), ("_", "variable.language.wildcard.clear")]),
+    ("let v = req.event + $fn(1) + $if + x.in", [
+        ("event", "variable.other.property.clear"), ("$fn", "entity.name.function.call.clear"),
+        ("$if", "variable.other.clear"), (".in", "variable.other.property.clear", 1)]),
     ("let v = x?.y.z(1) // note", [
         ("?.", "punctuation.accessor.clear"), ("y", "variable.other.property.clear"),
         ("z", "entity.name.function.method.clear"), ("// note", "comment.line.double-slash.clear")]),

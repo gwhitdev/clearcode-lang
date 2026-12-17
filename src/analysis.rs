@@ -125,8 +125,12 @@ impl Analysis {
     /// The innermost scope that contains `offset`.
     pub fn scope_at(&self, offset: usize) -> usize {
         let mut best = 0;
+        let text = self.index.text().as_bytes();
         for (i, sc) in self.scopes.iter().enumerate().skip(1) {
-            let inside = sc.span.start < offset && offset <= sc.span.end;
+            // After a closing `}` the cursor is outside the block; at the end
+            // of an expression lambda (`x => x + 1|`) it is still inside.
+            let closed = sc.span.end > 0 && text.get(sc.span.end - 1) == Some(&b'}');
+            let inside = sc.span.start < offset && (offset < sc.span.end || (!closed && offset == sc.span.end));
             let b = self.scopes[best].span;
             // Later scopes with the same span are nested inside earlier ones.
             if inside && sc.span.end - sc.span.start <= b.end - b.start {
@@ -170,11 +174,50 @@ pub enum Callee {
     Method { name: String },
 }
 
+/// Where the code that ends at `offset` starts: 0 normally, or the start of
+/// the expression when `offset` is inside the `{expr}` of a double-quoted
+/// string (which is still unclosed in the text before `offset`). `None` when
+/// `offset` is inside plain string text or an unclosed block comment.
+fn code_start(text: &str, offset: usize) -> Option<usize> {
+    let before = text.get(..offset)?;
+    let err = match tokenize(before) {
+        Ok(_) => return Some(0),
+        Err(e) => e,
+    };
+    let quote = err.span.start;
+    if err.message != "Unclosed string" || before.as_bytes().get(quote) != Some(&b'"') {
+        return None;
+    }
+    // The outermost `{` after the quote that is not closed yet (escaped
+    // braces do not count; inner braces belong to objects in the expression).
+    let mut open: Vec<usize> = Vec::new();
+    let mut chars = before[quote + 1..].char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '{' => open.push(quote + 1 + i),
+            '}' => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    open.first().map(|brace| brace + 1)
+}
+
+/// Keywords that start a statement, so cannot be inside a call's arguments.
+fn starts_statement(kind: &TokenKind) -> bool {
+    matches!(kind, TokenKind::Kw(k) if matches!(k.as_str(), "let" | "fn" | "return" | "if" | "for"))
+}
+
 /// The call whose argument list contains `offset`, and the 0-based index of
 /// the argument being typed. Works on incomplete code (`f(1, `) because it
-/// only needs the tokens before `offset`.
+/// only needs the tokens before `offset`, also inside `"{...}"`.
 pub fn call_context(text: &str, offset: usize) -> Option<(Callee, usize)> {
-    let tokens = tokenize(text.get(..offset)?).ok()?;
+    let start = code_start(text, offset)?;
+    let tokens = tokenize(&text[start..offset]).ok()?;
     let mut depth = 0usize;
     let mut commas = 0usize;
     for i in (0..tokens.len()).rev() {
@@ -190,11 +233,14 @@ pub fn call_context(text: &str, offset: usize) -> Option<(Callee, usize)> {
                 let callee = if is_method {
                     Callee::Method { name: name.clone() }
                 } else {
-                    Callee::Function { name: name.clone(), span: callee.span }
+                    let span = Span::new(callee.span.start + start, callee.span.end + start);
+                    Callee::Function { name: name.clone(), span }
                 };
                 return Some((callee, commas));
             }
             TokenKind::Punct(',') if depth == 0 => commas += 1,
+            // A new statement: an unclosed `(` before it is not this call.
+            k if depth == 0 && starts_statement(k) => return None,
             _ => {}
         }
     }
@@ -211,9 +257,9 @@ pub enum CompletionContext {
     /// After `value.` or `value?.`: a property or method. `prefix` is the part
     /// of the name already typed.
     Member { prefix: String },
-    /// Anywhere else a name or keyword can start.
+    /// Anywhere else a name or keyword can start (also inside `"{...}"`).
     Name { prefix: String },
-    /// Inside a string, a comment or a number: nothing to complete.
+    /// Inside string text, a comment or a number: nothing to complete.
     None,
 }
 
@@ -230,40 +276,22 @@ pub fn completion_context(text: &str, offset: usize) -> CompletionContext {
     if prefix.chars().next().is_some_and(|c| c.is_ascii_digit()) {
         return CompletionContext::None;
     }
-    // Lex everything before the word: a lexer error there means the cursor
-    // is inside an unclosed string or comment.
-    let Ok(tokens) = tokenize(&before[..word_start]) else { return CompletionContext::None };
-    // A line comment does not stop the lexer: check the current line.
-    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
-    if in_line_comment(&before[line_start..word_start]) {
+    let Some(start) = code_start(text, word_start) else { return CompletionContext::None };
+    let Ok(tokens) = tokenize(&before[start..word_start]) else { return CompletionContext::None };
+    let mut last = tokens.iter().rev().filter(|t| !matches!(t.kind, TokenKind::Eof));
+    let (k1, k2) = (last.next(), last.next());
+    // Only whitespace and comments lie between the last token and the word:
+    // a `//` there means the cursor is in a line comment.
+    let gap_start = start + k1.map_or(0, |t| t.span.end);
+    if before[gap_start..word_start].contains("//") {
         return CompletionContext::None;
     }
-    let mut last = tokens.iter().rev().filter(|t| !matches!(t.kind, TokenKind::Eof));
-    match (last.next().map(|t| &t.kind), last.next().map(|t| &t.kind)) {
+    match (k1.map(|t| &t.kind), k2.map(|t| &t.kind)) {
         // `1.`: a number has no members.
         (Some(k), Some(TokenKind::Number(_))) if is_dot(k) => CompletionContext::None,
         (Some(k), _) if is_dot(k) => CompletionContext::Member { prefix },
         _ => CompletionContext::Name { prefix },
     }
-}
-
-/// Whether a line, up to the cursor, has started a `//` comment outside a string.
-fn in_line_comment(line: &str) -> bool {
-    let mut quote: Option<char> = None;
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        match quote {
-            Some(_) if c == '\\' => {
-                chars.next();
-            }
-            Some(q) if c == q => quote = None,
-            Some(_) => {}
-            None if c == '"' || c == '\'' => quote = Some(c),
-            None if c == '/' && chars.peek() == Some(&'/') => return true,
-            None => {}
-        }
-    }
-    false
 }
 
 /// Analyse a source text.
@@ -653,6 +681,10 @@ mod tests {
         assert_eq!(names_at(src, "|"), ["a"]);
         let src = "if true { let x = 1 } else { | }";
         assert!(names_at(src, "|").is_empty());
+        // Right after a block's `}` its names are out of scope...
+        assert!(names_at("if true { let y = 1 }|", "|").is_empty());
+        // ...but at the end of an expression lambda its parameter is not.
+        assert_eq!(names_at("let f = x => x + y|", "|"), ["x", "f"]);
     }
 
     #[test]
@@ -663,6 +695,10 @@ mod tests {
         assert_eq!(f("\"a\".replace(x"), Some((Callee::Method { name: "replace".into() }, 0)));
         assert_eq!(f("f(g(1), "), Some((Callee::Function { name: "f".into(), span: Span::new(0, 1) }, 1)));
         assert_eq!(f("f(1)"), None);
+        assert_eq!(f("\"{max(1, "), Some((Callee::Function { name: "max".into(), span: Span::new(2, 5) }, 1)));
+        // An unclosed `(` on an earlier statement is not the current call.
+        assert_eq!(f("foo(\nlet x = 1\nbar"), None);
+        assert_eq!(f("foo(1,\n  2, "), Some((Callee::Function { name: "foo".into(), span: Span::new(0, 3) }, 2)));
         assert_eq!(f("[1, "), None);
     }
 
@@ -672,7 +708,14 @@ mod tests {
         assert_eq!(c("list.fi"), CompletionContext::Member { prefix: "fi".into() });
         assert_eq!(c("a?."), CompletionContext::Member { prefix: "".into() });
         assert_eq!(c("let x = pri"), CompletionContext::Name { prefix: "pri".into() });
-        assert_eq!(c("\"text {na"), CompletionContext::None);
+        assert_eq!(c("\"text na"), CompletionContext::None);
+        // Inside `{expr}` of a string: code, even before the string is closed.
+        assert_eq!(c("\"text {na"), CompletionContext::Name { prefix: "na".into() });
+        assert_eq!(c("\"a {b} {xs.fi"), CompletionContext::Member { prefix: "fi".into() });
+        assert_eq!(c("\"a {b} c"), CompletionContext::None);
+        assert_eq!(c("\"a \\{b"), CompletionContext::None);
+        // A `//` inside a multi-line string is not a comment.
+        assert_eq!(c("let s = \"x\nhttp://y\"\npr"), CompletionContext::Name { prefix: "pr".into() });
         assert_eq!(c("x // note pr"), CompletionContext::None);
         assert_eq!(c("1."), CompletionContext::None);
         assert_eq!(c("let s = \"a // b\"\npr"), CompletionContext::Name { prefix: "pr".into() });

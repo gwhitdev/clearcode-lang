@@ -44,16 +44,30 @@ pub fn capabilities() -> ServerCapabilities {
     }
 }
 
+/// Why a request failed.
+pub enum Failure {
+    /// The params do not match the method (JSON-RPC InvalidParams).
+    InvalidParams(String),
+    /// The request was understood but cannot be done (LSP RequestFailed),
+    /// e.g. renaming to a keyword.
+    RequestFailed(String),
+}
+
 /// Answer a request. `None` when the method is not supported.
-pub fn request(server: &mut Server, method: &str, msg: &Value) -> Option<Result<Value, String>> {
+pub fn request(server: &mut Server, method: &str, msg: &Value) -> Option<Result<Value, Failure>> {
+    fn parse<P: DeserializeOwned>(msg: &Value) -> Result<P, Failure> {
+        serde_json::from_value(msg.get("params").cloned().unwrap_or(Value::Null))
+            .map_err(|e| Failure::InvalidParams(e.to_string()))
+    }
+    fn to_json(v: impl Serialize) -> Result<Value, Failure> {
+        serde_json::to_value(v).map_err(|e| Failure::RequestFailed(e.to_string()))
+    }
     fn run<P: DeserializeOwned, R: Serialize>(
         server: &Server,
         msg: &Value,
         f: impl FnOnce(&Server, P) -> R,
-    ) -> Result<Value, String> {
-        let params = serde_json::from_value(msg.get("params").cloned().unwrap_or(Value::Null))
-            .map_err(|e| e.to_string())?;
-        serde_json::to_value(f(server, params)).map_err(|e| e.to_string())
+    ) -> Result<Value, Failure> {
+        to_json(f(server, parse(msg)?))
     }
     Some(match method {
         "textDocument/hover" => run(server, msg, |s, p: HoverParams| hover(s, p)),
@@ -63,15 +77,8 @@ pub fn request(server: &mut Server, method: &str, msg: &Value) -> Option<Result<
         "textDocument/documentSymbol" => run(server, msg, |s, p: DocumentSymbolParams| document_symbols(s, p)),
         "textDocument/prepareRename" => run(server, msg, |s, p: TextDocumentPositionParams| prepare_rename(s, p)),
         "textDocument/rename" => {
-            let params: RenameParams = match serde_json::from_value(msg.get("params").cloned().unwrap_or(Value::Null)) {
-                Ok(p) => p,
-                Err(e) => return Some(Err(e.to_string())),
-            };
             // An invalid new name is an error, not an empty edit.
-            match rename(server, params) {
-                Ok(edit) => serde_json::to_value(edit).map_err(|e| e.to_string()),
-                Err(e) => Err(e),
-            }
+            parse(msg).and_then(|p| rename(server, p).map_err(Failure::RequestFailed)).and_then(to_json)
         }
         "textDocument/completion" => run(server, msg, |s, p: CompletionParams| completion(s, p)),
         "textDocument/signatureHelp" => run(server, msg, |s, p: SignatureHelpParams| signature_help(s, p)),

@@ -5,25 +5,32 @@ import { commands, ExtensionContext, window, workspace } from "vscode";
 import { LanguageClient, LanguageClientOptions, ServerOptions, TransportKind } from "vscode-languageclient/node";
 
 let client: LanguageClient | undefined;
+/** Starts and stops run one after another, so two quick restarts cannot leave two servers running. */
+let queue: Promise<void> = Promise.resolve();
+
+function enqueue(step: () => Promise<void>): Promise<void> {
+  queue = queue.then(step, step);
+  return queue;
+}
 
 export async function activate(context: ExtensionContext): Promise<void> {
+  const restart = () => enqueue(async () => {
+    await stop();
+    await start(context);
+  });
   context.subscriptions.push(
-    commands.registerCommand("clearcode.restartServer", async () => {
-      await stop();
-      await start(context);
-    }),
-    workspace.onDidChangeConfiguration(async (e) => {
+    commands.registerCommand("clearcode.restartServer", restart),
+    workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("clearcode.server.path")) {
-        await stop();
-        await start(context);
+        return restart();
       }
     }),
   );
-  await start(context);
+  await enqueue(() => start(context));
 }
 
-export function deactivate(): Thenable<void> | undefined {
-  return stop();
+export function deactivate(): Thenable<void> {
+  return enqueue(stop);
 }
 
 async function start(context: ExtensionContext): Promise<void> {

@@ -46,6 +46,11 @@ live x = none ?? true and not false
 match code { _ => 1 }
 // <----- keyword.control.clear
 //           ^ variable.language.wildcard.clear
+let v = req.event + $fn(1) + $if + x.in
+//          ^^^^^ variable.other.property.clear
+//                  ^^^ entity.name.function.call.clear
+//                           ^^^ variable.other.clear
+//                                   ^^ variable.other.property.clear
 let v = x?.y.z(1) // note
 //       ^^ punctuation.accessor.clear
 //         ^ variable.other.property.clear

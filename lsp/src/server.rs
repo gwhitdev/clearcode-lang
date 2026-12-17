@@ -10,7 +10,7 @@ use lsp_types::*;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
-use crate::features;
+use crate::features::{self, Failure};
 
 /// JSON-RPC error codes used here.
 const PARSE_ERROR: i64 = -32700;
@@ -18,6 +18,7 @@ const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 const SERVER_NOT_INITIALIZED: i64 = -32002;
+const REQUEST_FAILED: i64 = -32803;
 
 /// An open document and its analysis.
 pub struct Document {
@@ -88,6 +89,9 @@ impl Server {
 
     fn request(&mut self, id: Value, method: &str, msg: &Value) -> Value {
         if method == "initialize" {
+            if self.initialized {
+                return error(id, INVALID_REQUEST, "The server is already initialized");
+            }
             self.initialized = true;
             let result = InitializeResult {
                 capabilities: capabilities(),
@@ -110,7 +114,8 @@ impl Server {
         }
         match features::request(self, method, msg) {
             Some(Ok(result)) => response(id, result),
-            Some(Err(detail)) => error(id, INVALID_PARAMS, &format!("Invalid params: {detail}")),
+            Some(Err(Failure::InvalidParams(detail))) => error(id, INVALID_PARAMS, &format!("Invalid params: {detail}")),
+            Some(Err(Failure::RequestFailed(detail))) => error(id, REQUEST_FAILED, &detail),
             None => error(id, METHOD_NOT_FOUND, &format!("Method not found: {method}")),
         }
     }

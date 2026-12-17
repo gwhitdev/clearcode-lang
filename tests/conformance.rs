@@ -499,7 +499,7 @@ fn excessive_nesting_is_syntax_error_not_stack_overflow() {
     }
 }
 
-/// The words in every `\\b(a|b|c)\\b` alternation of a grammar rule.
+/// The words in every `(?<![\\w$])(a|b|c)(?![\\w$])` alternation of a grammar rule.
 fn grammar_words(rule: &JsonVal) -> Vec<String> {
     let mut words = Vec::new();
     let mut texts = Vec::new();
@@ -514,7 +514,7 @@ fn grammar_words(rule: &JsonVal) -> Vec<String> {
         }
     }
     for t in texts {
-        if let Some(inner) = t.strip_prefix("\\b(").and_then(|r| r.split(")\\b").next()) {
+        if let Some(inner) = t.strip_prefix("(?<![\\w$])(").and_then(|r| r.split(")(?![\\w$])").next()) {
             words.extend(inner.split('|').map(str::to_string));
         }
     }

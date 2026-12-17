@@ -99,7 +99,9 @@ fn lifecycle_follows_the_protocol() {
     let early = s.handle(json!({ "jsonrpc": "2.0", "id": 1, "method": "textDocument/hover", "params": {} }));
     assert_eq!(early[0]["error"]["code"], -32002);
     let mut c = Client::new();
-    let unknown = c.request("textDocument/formatting", json!({}));
+    let again = c.request("initialize", json!({ "capabilities": {} }));
+    assert_eq!(again["error"]["code"], -32600);
+    let unknown = c.request("workspace/symbol", json!({}));
     assert_eq!(unknown["error"]["code"], -32601);
     let bad = c.request("textDocument/hover", json!({ "nonsense": true }));
     assert_eq!(bad["error"]["code"], -32602);
@@ -176,7 +178,7 @@ fn rename_edits_every_reference_and_keeps_shorthand_keys() {
         "textDocument/rename",
         json!({ "textDocument": { "uri": URI }, "position": { "line": 1, "character": 0 }, "newName": "if" }),
     );
-    assert_eq!(bad["error"]["code"], -32602, "{bad}");
+    assert_eq!(bad["error"]["code"], -32803, "{bad}");
     let builtin = c.request(
         "textDocument/rename",
         json!({ "textDocument": { "uri": URI }, "position": { "line": 1, "character": 0 }, "newName": "print" }),
