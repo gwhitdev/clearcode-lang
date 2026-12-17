@@ -9,10 +9,13 @@
 - [x] 10/10 conformance & sandbox security tests passing in Rust (`cargo test`)
 - [ ] Compact binary bytecode format (`.clear.bin`) for sub-2ms network loading in ClearView
 
-## v0.3 — Compiler Backends (JS, WASM, & ClearUI Integration)
-- [ ] Emit optimized JS from ClearCode AST (replacing regex/token rewriter in `gwhitdev/clearui`)
-- [ ] Compile pure `auto` / `shape` / `fn` blocks to WebAssembly (`.wasm`)
-- [ ] Unified `clearcode` + `clearui` single-pass compiler pipeline
+## v0.3 — WebAssembly Build & ClearUI Integration
+One Rust VM everywhere: native in ClearView and the CLI, WebAssembly in the browser. No JavaScript VM and no compiler to JavaScript.
+- [x] Library builds for `wasm32-unknown-unknown`; full test suite passes on `wasm32-wasip1` within the default 1 MiB WASM stack
+- [ ] Browser bindings: a small JS bridge that passes events into the WASM VM and returns results and errors
+- [ ] Host capabilities for `load` / `stream` / `action` I/O, supplied by the bridge in the browser and by ClearView natively
+- [ ] Replace the regex/token rewriter in `gwhitdev/clearui` with calls into the WASM VM
+- [ ] Run the WASM test suite in CI
 
 ## v0.4 — Static Analyzer & Editor Tooling (LSP)
 - [ ] Optional gradual type annotations & static type checking (`let x: number = 1`)

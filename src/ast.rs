@@ -1,4 +1,4 @@
-//! ClearCode AST definitions (v0.2)
+//! ClearCode AST definitions (v0.3)
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stmt {
@@ -43,6 +43,13 @@ pub enum LambdaBody {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum ChainOp {
+    Member { prop: String, optional: bool },
+    Index(Expr),
+    Call(Vec<Expr>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
     Literal(Literal),
     Ident(String),
@@ -57,5 +64,6 @@ pub enum Expr {
     Member { object: Box<Expr>, prop: String, optional: bool },
     Index { object: Box<Expr>, index: Box<Expr> },
     Call { callee: Box<Expr>, args: Vec<Expr> },
+    OptionalChain { base: Box<Expr>, ops: Vec<ChainOp> },
     Match { subject: Box<Expr>, arms: Vec<MatchArm> },
 }

@@ -37,6 +37,7 @@ fn main() {
         },
         "run" => {
             let opts = EvalOptions {
+                allow_print: true,
                 print_to_stdout: true,
                 ..EvalOptions::default()
             };
