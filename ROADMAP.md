@@ -18,8 +18,14 @@ One Rust VM everywhere: native in ClearView and the CLI, WebAssembly in the brow
 - [ ] Run the WASM test suite in CI
 
 ## v0.4 — Static Analyzer & Editor Tooling (LSP)
+- [x] Source spans on the AST, structured syntax errors, and parser error recovery
+- [x] Static analysis: scopes, references, and warnings for unknown names, use before declaration and undeclared assignment (`clearcode check`, `--json`)
+- [x] Language server `clearcode-lsp`: diagnostics, hover, go to definition, references, highlights, outline, rename, completion, signature help
+- [x] VS Code extension in `editors/vscode/` (also for VS Code forks such as Antigravity): grammar, language configuration, snippets, language client
+- [ ] CI: build `clearcode-lsp` for Linux x64, macOS arm64 / x64 and Windows x64, and package one extension per platform
+- [ ] Publish the extension to the VS Code Marketplace and Open VSX
+- [ ] Formatter (needs the lexer to keep comments)
 - [ ] Optional gradual type annotations & static type checking (`let x: number = 1`)
-- [ ] Language Server Protocol (LSP) for VS Code / Antigravity (syntax highlighting, autocomplete, hover docs, inline diagnostics)
 
 ## v1.0 — ClearView Native Runtime Parity
 - [ ] Embed `clearcode-vm` directly inside [ClearView](https://github.com/gwhitdev/clearview) with zero JS dependency

@@ -1,0 +1,9 @@
+{
+  "let": { "prefix": "let", "body": "let ${1:name} = ${0:value}", "description": "Declare a variable" },
+  "fn": { "prefix": "fn", "body": ["fn ${1:name}(${2:params}) {", "\t$0", "}"], "description": "Declare a function" },
+  "if": { "prefix": "if", "body": ["if ${1:condition} {", "\t$0", "}"], "description": "if block" },
+  "ifelse": { "prefix": "ifelse", "body": ["if ${1:condition} {", "\t$2", "} else {", "\t$0", "}"], "description": "if / else block" },
+  "for": { "prefix": "for", "body": ["for ${1:item} in ${2:list} {", "\t$0", "}"], "description": "for ... in loop" },
+  "match": { "prefix": "match", "body": ["match ${1:value} {", "\t${2:pattern} => ${3:result}", "\t_ => ${0:other}", "}"], "description": "match expression" },
+  "lambda": { "prefix": "=>", "body": "(${1:x}) => ${0:x}", "description": "Lambda" }
+}

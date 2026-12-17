@@ -498,3 +498,44 @@ fn excessive_nesting_is_syntax_error_not_stack_overflow() {
         }
     }
 }
+
+/// The words in every `\\b(a|b|c)\\b` alternation of a grammar rule.
+fn grammar_words(rule: &JsonVal) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut texts = Vec::new();
+    if let Some(m) = rule.get("match") {
+        texts.push(m.as_str().to_string());
+    }
+    if let Some(JsonVal::Arr(patterns)) = rule.get("patterns") {
+        for p in patterns {
+            if let Some(m) = p.get("match") {
+                texts.push(m.as_str().to_string());
+            }
+        }
+    }
+    for t in texts {
+        if let Some(inner) = t.strip_prefix("\\b(").and_then(|r| r.split(")\\b").next()) {
+            words.extend(inner.split('|').map(str::to_string));
+        }
+    }
+    words.sort();
+    words
+}
+
+/// The VS Code grammar must highlight exactly the lexer's keywords and the
+/// standard library's built-in functions.
+#[test]
+fn editor_grammar_matches_the_language() {
+    let raw = fs::read_to_string("editors/vscode/syntaxes/clear.tmLanguage.json").unwrap();
+    let grammar = JsonParser { bytes: raw.as_bytes(), pos: 0 }.parse_val();
+    let repo = grammar.get("repository").unwrap();
+
+    let mut keywords: Vec<String> = clearcode::lexer::KEYWORDS.iter().map(|k| k.to_string()).collect();
+    keywords.sort();
+    assert_eq!(grammar_words(repo.get("keywords").unwrap()), keywords, "grammar keywords");
+
+    let mut builtins: Vec<String> = clearcode::stdlib::FUNCTIONS.iter().map(|f| f.name.to_string()).collect();
+    builtins.sort();
+    assert_eq!(grammar_words(repo.get("builtins").unwrap()), builtins, "grammar built-ins");
+}
+

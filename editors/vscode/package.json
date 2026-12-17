@@ -1,0 +1,95 @@
+{
+  "name": "clearcode",
+  "displayName": "ClearCode",
+  "description": "ClearCode (.clear) language support: syntax highlighting, diagnostics, hover, go to definition, rename, completion and signature help.",
+  "version": "0.1.0",
+  "publisher": "gwhitdev",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/gwhitdev/clearcode-lang"
+  },
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Snippets"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onLanguage:clearcode"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "clearcode",
+        "aliases": [
+          "ClearCode",
+          "clearcode"
+        ],
+        "extensions": [
+          ".clear"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "clearcode",
+        "scopeName": "source.clear",
+        "path": "./syntaxes/clear.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "clearcode",
+        "path": "./snippets/clear.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "clearcode.restartServer",
+        "title": "ClearCode: Restart Language Server"
+      }
+    ],
+    "configuration": {
+      "title": "ClearCode",
+      "properties": {
+        "clearcode.server.path": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to the `clearcode-lsp` program. Leave empty to use the one bundled with the extension, or else `clearcode-lsp` on your `PATH`."
+        },
+        "clearcode.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Log the messages between VS Code and the ClearCode language server in the Output panel."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "watch": "tsc -watch -p .",
+    "test": "npm run compile && npm run test:grammar",
+    "test:grammar": "vscode-tmgrammar-test -g syntaxes/clear.tmLanguage.json \"test/**/*.test.clear\"",
+    "package": "vsce package"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^12.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "~1.91.0",
+    "@vscode/vsce": "^4.1.1",
+    "typescript": "~5.9.3",
+    "vscode-tmgrammar-test": "^0.1.3"
+  }
+}

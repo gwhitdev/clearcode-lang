@@ -36,16 +36,15 @@ pub struct Token {
 use crate::ast::Span;
 use crate::source::{LineIndex, SyntaxError};
 
-/// All 36 reserved keywords from SPEC §2.3
+/// All 36 reserved keywords from SPEC §2.3.
+pub const KEYWORDS: [&str; 36] = [
+    "let", "live", "auto", "fn", "return", "if", "else", "for", "in", "by", "match", "when", "load", "stream",
+    "action", "instant", "reload", "shape", "wait", "remember", "before", "after", "group", "layout", "proxy",
+    "deny", "reply", "use", "input", "event", "true", "false", "none", "and", "or", "not",
+];
+
 pub fn is_keyword(s: &str) -> bool {
-    matches!(
-        s,
-        "let" | "live" | "auto" | "fn" | "return" | "if" | "else" | "for" | "in" | "by"
-            | "match" | "when" | "load" | "stream" | "action" | "instant" | "reload" | "shape"
-            | "wait" | "remember" | "before" | "after" | "group" | "layout" | "proxy" | "deny"
-            | "reply" | "use" | "input" | "event" | "true" | "false" | "none" | "and" | "or"
-            | "not"
-    )
+    KEYWORDS.contains(&s)
 }
 
 pub fn tokenize(source: &str) -> Result<Vec<Token>, SyntaxError> {
