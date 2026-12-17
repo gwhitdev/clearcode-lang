@@ -28,15 +28,19 @@ To build it from the repository:
 cargo build --release -p clearcode-lsp
 ```
 
-Set `clearcode.server.path` to `target/release/clearcode-lsp`, or run `scripts/build-server.sh` to copy it into `server/` before packaging.
+Set `clearcode.server.path` to `target/release/clearcode-lsp`, or put it on your `PATH`.
 
 ## Development
 
 ```bash
 npm install
-npm test          # compile the extension and run the grammar tests
-npm run package   # build a .vsix (run scripts/build-server.sh first to bundle the server)
+npm test                   # compile the extension and run the grammar tests
+npm run package            # universal .vsix without a server: uses clearcode.server.path or PATH
+npm run package:platform   # .vsix for this machine's platform, with the server bundled
+npm run package:platform -- aarch64-apple-darwin   # cross-compile for another platform
 ```
+
+A bundled server runs only on its own platform, so it goes only into a platform-specific package (`vsce package --target`). Publish one per platform: Linux x64 / arm64, macOS x64 / arm64 and Windows x64 / arm64.
 
 The grammar tests in `test/syntax.test.clear` are generated: edit `test/generate.py` and run `python3 test/generate.py`.
 

@@ -254,6 +254,10 @@ fn rename(server: &Server, p: RenameParams) -> Result<Option<WorkspaceEdit>, Str
     if !is_identifier(&new) || is_keyword(&new) {
         return Err(format!("'{new}' is not a valid name"));
     }
+    if stdlib::function(&new).is_some() {
+        // `let print = 1` would hide the built-in from every later call.
+        return Err(format!("'{new}' is a built-in function; choose another name"));
+    }
     let a = &d.analysis;
     let old = &a.symbols[sym].name;
     let edits = a

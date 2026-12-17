@@ -341,7 +341,9 @@ impl Analyzer {
             .entries
             .iter()
             .map(|&(sym, _)| sym)
-            .find(|&sym| self.out.symbols[sym].name == name.text);
+            // A user declaration of a built-in's name (`let print = 1`) is a
+            // new variable, not the built-in.
+            .find(|&sym| self.out.symbols[sym].name == name.text && self.out.symbols[sym].kind != SymbolKind::Builtin);
         let sym = match existing {
             Some(sym) => sym,
             None => self.new_symbol(&name.text, kind, Some(name.span), detail, scope),
@@ -618,6 +620,17 @@ mod tests {
         assert_eq!(a.symbols[n].detail, "parameter n");
         let add = a.symbol_at(src.find("add(2)").unwrap()).unwrap();
         assert_eq!(a.symbols[add].detail, "fn add(n)");
+    }
+
+    #[test]
+    fn a_variable_named_like_a_builtin_is_its_own_symbol() {
+        let src = "print(1)\nlet print = 2\nprint";
+        let a = analyze(src);
+        let first = a.symbol_at(0).unwrap();
+        let last = a.symbol_at(src.len() - 1).unwrap();
+        assert_eq!(a.symbols[first].kind, SymbolKind::Builtin);
+        assert_eq!(a.symbols[last].kind, SymbolKind::Variable);
+        assert_eq!(a.symbols[last].decl.map(|d| &src[d.start..d.end]), Some("print"));
     }
 
     #[test]

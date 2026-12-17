@@ -126,5 +126,38 @@
         "message": "'event' is a reserved keyword and cannot be used as a variable name"
       }
     ]
+  },
+  {
+    "name": "A broken declaration still declares its name: no extra warnings for later uses",
+    "code": "let x = (1\nlet y = x + 2\nfn f(a {\n}\nf(y)",
+    "expect": [
+      {
+        "severity": "error",
+        "code": "syntax",
+        "line": 2,
+        "col": 1,
+        "message": "Expected ')', got keyword 'let'"
+      },
+      {
+        "severity": "error",
+        "code": "syntax",
+        "line": 3,
+        "col": 8,
+        "message": "Expected ',' or ')' in parameter list, got '{'"
+      }
+    ]
+  },
+  {
+    "name": "Redeclaring a built-in's name makes a new variable; an unknown name is still reported",
+    "code": "let print = 1\nprint + prnt",
+    "expect": [
+      {
+        "severity": "warning",
+        "code": "unknown-name",
+        "line": 2,
+        "col": 9,
+        "message": "Unknown name 'prnt'"
+      }
+    ]
   }
 ]

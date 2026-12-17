@@ -268,6 +268,7 @@ impl<'a> Parser<'a> {
                 self.errors.push(e);
                 self.depth = depth;
                 self.peak = peak;
+                let stub = self.declaration_stub(start_pos);
                 // An error found at the first token of a later line (such as
                 // `let a = (1` followed by `let b = 2`) means that line was not
                 // part of the broken statement: parse it normally.
@@ -281,9 +282,33 @@ impl<'a> Parser<'a> {
                     self.next(); // always make progress
                 }
                 self.skip_newlines();
-                None
+                stub
             }
         }
+    }
+
+    /// For a broken `let name ...` or `fn name ...`, a placeholder that still
+    /// declares the name, so that an editor does not also warn about every
+    /// later use of it. Only `parse_recovering` returns these: `parse` fails.
+    fn declaration_stub(&self, start_pos: usize) -> Option<Stmt> {
+        let kw = self.tokens.get(start_pos)?;
+        let name_tok = self.tokens.get(start_pos + 1)?;
+        let TokenKind::Ident(text) = &name_tok.kind else { return None };
+        let name = Name { text: text.clone(), span: name_tok.span };
+        let span = Span::new(kw.span.start, self.last_end.max(name_tok.span.end));
+        let kind = match &kw.kind {
+            TokenKind::Kw(k) if k == "let" => StmtKind::LetDecl {
+                name,
+                init: Expr::new(ExprKind::Literal(Literal::None), name_tok.span),
+            },
+            TokenKind::Kw(k) if k == "fn" => StmtKind::FnDecl {
+                name,
+                params: Vec::new(),
+                body: Block { stmts: Vec::new(), span: name_tok.span },
+            },
+            _ => return None,
+        };
+        Some(Stmt { kind, span })
     }
 
     /// Skip tokens to the next line break outside brackets, or to a `}` that

@@ -177,6 +177,11 @@ fn rename_edits_every_reference_and_keeps_shorthand_keys() {
         json!({ "textDocument": { "uri": URI }, "position": { "line": 1, "character": 0 }, "newName": "if" }),
     );
     assert_eq!(bad["error"]["code"], -32602, "{bad}");
+    let builtin = c.request(
+        "textDocument/rename",
+        json!({ "textDocument": { "uri": URI }, "position": { "line": 1, "character": 0 }, "newName": "print" }),
+    );
+    assert!(builtin["error"]["message"].as_str().unwrap().contains("built-in"), "{builtin}");
     assert_eq!(ask("pri|nt(1)", "textDocument/prepareRename", json!({})), Value::Null);
 }
 

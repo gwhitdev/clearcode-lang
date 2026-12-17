@@ -76,11 +76,13 @@
     }
   },
   "scripts": {
+    "vscode:prepublish": "npm run compile",
     "compile": "tsc -p .",
     "watch": "tsc -watch -p .",
     "test": "npm run compile && npm run test:grammar",
     "test:grammar": "vscode-tmgrammar-test -g syntaxes/clear.tmLanguage.json \"test/**/*.test.clear\"",
-    "package": "vsce package"
+    "package": "vsce package",
+    "package:platform": "scripts/package-platform.sh"
   },
   "dependencies": {
     "vscode-languageclient": "^12.0.0"
