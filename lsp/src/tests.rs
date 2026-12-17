@@ -219,3 +219,19 @@ fn signature_help_while_typing_a_call() {
     assert_eq!(v["activeParameter"], 1);
     assert_eq!(ask("unknownFn(|", "textDocument/signatureHelp", json!({})), Value::Null);
 }
+
+#[test]
+fn formatting_replaces_the_document_with_the_indent_asked_for() {
+    let mut c = Client::new();
+    c.open("if true {\nprint(1)\n}");
+    let opts = json!({ "textDocument": { "uri": URI }, "options": { "tabSize": 4, "insertSpaces": true } });
+    let edits = c.request("textDocument/formatting", opts.clone())["result"].clone();
+    assert_eq!(edits[0]["newText"], "if true {\n    print(1)\n}\n");
+    assert_eq!(range(&edits[0]["range"]), (0, 0, 2, 1));
+    c.notify(
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": URI, "version": 2 }, "contentChanges": [{ "text": "let x = (1" }] }),
+    );
+    assert_eq!(c.request("textDocument/formatting", opts)["result"], Value::Null, "broken code is not formatted");
+}
+

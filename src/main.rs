@@ -1,4 +1,4 @@
-//! ClearCode Native CLI (`clearcode run | ast | check [--json] <file.clear>`)
+//! ClearCode Native CLI (`clearcode run | ast | check [--json] | fmt [--check] <file.clear>`)
 
 use std::env;
 use std::fs;
@@ -7,16 +7,19 @@ use std::process;
 use clearcode::analysis::{Diagnostic, Severity};
 use clearcode::{analyze, evaluate, parse, EvalOptions, LineIndex};
 
-const USAGE: &str = "Usage: clearcode <run|ast|check> [--json] <file.clear>";
+const USAGE: &str = "Usage: clearcode <run|ast|check|fmt> [--json] [--check] <file.clear>";
 
 fn main() {
     let mut args: Vec<String> = env::args().skip(1).collect();
-    let json = if let Some(i) = args.iter().position(|a| a == "--json") {
-        args.remove(i);
-        true
-    } else {
-        false
+    let mut flag = |name: &str| match args.iter().position(|a| a == name) {
+        Some(i) => {
+            args.remove(i);
+            true
+        }
+        None => false,
     };
+    let json = flag("--json");
+    let check_only = flag("--check");
     if args.len() != 2 {
         eprintln!("{USAGE}");
         process::exit(1);
@@ -28,6 +31,10 @@ fn main() {
         eprintln!("--json works only with check.\n{USAGE}");
         process::exit(1);
     }
+    if check_only && cmd != "fmt" {
+        eprintln!("--check works only with fmt.\n{USAGE}");
+        process::exit(1);
+    }
     let src = fs::read_to_string(path).unwrap_or_else(|e| {
         eprintln!("Failed to read '{path}': {e}");
         process::exit(1);
@@ -35,6 +42,7 @@ fn main() {
 
     match cmd {
         "check" => check(path, &src, json),
+        "fmt" => fmt(path, &src, check_only),
         "ast" => match parse(&src) {
             Ok(ast) => println!("{ast:#?}"),
             Err(e) => {
@@ -54,9 +62,32 @@ fn main() {
             }
         }
         other => {
-            eprintln!("Unknown command '{other}'. Use run, ast, or check.");
+            eprintln!("Unknown command '{other}'. Use run, ast, check, or fmt.");
             process::exit(1);
         }
+    }
+}
+
+/// Format a file in place. With `--check`, only report whether it is
+/// formatted (exit status 1 if not), as CI needs.
+fn fmt(path: &str, src: &str, check_only: bool) {
+    let formatted = match clearcode::format::format(src, &clearcode::format::FormatOptions::default()) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("✖ {path}: cannot format code with a syntax error: {e}");
+            process::exit(1);
+        }
+    };
+    if formatted == src {
+        return;
+    }
+    if check_only {
+        eprintln!("✖ {path} is not formatted. Run: clearcode fmt {path}");
+        process::exit(1);
+    }
+    if let Err(e) = fs::write(path, formatted) {
+        eprintln!("Failed to write '{path}': {e}");
+        process::exit(1);
     }
 }
 

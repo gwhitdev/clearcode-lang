@@ -221,3 +221,14 @@ Every change to the VM **must** keep these engineering invariants:
 
 `clearcode check --json <file>` prints the diagnostics as a JSON array of `{severity, code, message, line, col, end_line, end_col}`, with 1-based lines and character columns. It exits with status 1 when there is an error, and 0 when there are only warnings.
 
+---
+
+## 11. Formatting (`clearcode fmt` and Editors)
+
+`clearcode fmt <file>` rewrites a file in the standard layout; `clearcode fmt --check <file>` only reports whether it is formatted (exit status 1 if not). Editors format through the language server. The formatter changes only whitespace that cannot change what a program means, and refuses code that does not parse:
+
+- Each line is indented by its bracket depth (two spaces per level by default; editors may ask for another indent), plus one level for a line that continues the previous one: it starts with `.`, `?.`, `?` or `:`, or the previous line ends with an operator.
+- Trailing whitespace is removed, runs of blank lines become one, blank lines at the start are removed, and the file ends with exactly one line break. `\r\n` line breaks are kept.
+- Spacing inside a line is left as written. Lines inside a multi-line string or block comment are left exactly as written.
+
+The formatted program always has the same tokens as the original.

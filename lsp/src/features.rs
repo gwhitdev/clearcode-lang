@@ -27,6 +27,7 @@ pub fn capabilities() -> ServerCapabilities {
         references_provider: Some(OneOf::Left(true)),
         document_highlight_provider: Some(OneOf::Left(true)),
         document_symbol_provider: Some(OneOf::Left(true)),
+        document_formatting_provider: Some(OneOf::Left(true)),
         rename_provider: Some(OneOf::Right(RenameOptions {
             prepare_provider: Some(true),
             work_done_progress_options: WorkDoneProgressOptions::default(),
@@ -81,6 +82,7 @@ pub fn request(server: &mut Server, method: &str, msg: &Value) -> Option<Result<
             parse(msg).and_then(|p| rename(server, p).map_err(Failure::RequestFailed)).and_then(to_json)
         }
         "textDocument/completion" => run(server, msg, |s, p: CompletionParams| completion(s, p)),
+        "textDocument/formatting" => run(server, msg, |s, p: DocumentFormattingParams| formatting(s, p)),
         "textDocument/signatureHelp" => run(server, msg, |s, p: SignatureHelpParams| signature_help(s, p)),
         _ => return None,
     })
@@ -277,6 +279,20 @@ fn rename(server: &Server, p: RenameParams) -> Result<Option<WorkspaceEdit>, Str
         })
         .collect();
     Ok(Some(WorkspaceEdit { changes: Some(HashMap::from([(d.uri.clone(), edits)])), ..WorkspaceEdit::default() }))
+}
+
+/// One edit that replaces the whole document, or none when it is already
+/// formatted. Code with a syntax error is left alone (no edits).
+fn formatting(server: &Server, p: DocumentFormattingParams) -> Option<Vec<TextEdit>> {
+    let d = server.document(p.text_document.uri.as_str())?;
+    let text = d.analysis.index.text();
+    let indent = if p.options.insert_spaces { " ".repeat(p.options.tab_size.clamp(1, 16) as usize) } else { "\t".into() };
+    let formatted = clearcode::format::format(text, &clearcode::format::FormatOptions { indent }).ok()?;
+    if formatted == text {
+        return Some(Vec::new());
+    }
+    let whole = clearcode::ast::Span::new(0, text.len());
+    Some(vec![TextEdit { range: range(&d.analysis.index, whole), new_text: formatted }])
 }
 
 fn completion(server: &Server, p: CompletionParams) -> Option<CompletionResponse> {

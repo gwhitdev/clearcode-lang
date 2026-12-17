@@ -10,6 +10,7 @@ Language support for [ClearCode](https://github.com/gwhitdev/clearcode-lang) (`.
 - Go to definition, find all references, and highlighting of a name's other uses.
 - Rename (object shorthand `{ name }` keeps its key).
 - Outline of functions and variables.
+- Format Document (indentation, trailing whitespace and blank lines; the code is otherwise left as written).
 - Completion of names in scope, keywords, and methods after `.`.
 - Signature help while you type a call.
 - Comment toggling, bracket matching, auto-closing quotes, indentation, and snippets.

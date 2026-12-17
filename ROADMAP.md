@@ -24,7 +24,7 @@ One Rust VM everywhere: native in ClearView and the CLI, WebAssembly in the brow
 - [x] VS Code extension in `editors/vscode/` (also for VS Code forks such as Antigravity): grammar, language configuration, snippets, language client
 - [ ] CI: build `clearcode-lsp` for Linux x64, macOS arm64 / x64 and Windows x64, and package one extension per platform
 - [ ] Publish the extension to the VS Code Marketplace and Open VSX
-- [ ] Formatter (needs the lexer to keep comments)
+- [x] Formatter: `clearcode fmt`, `fmt --check`, and document formatting in the language server (indentation, trailing whitespace, blank lines)
 - [ ] Optional gradual type annotations & static type checking (`let x: number = 1`)
 
 ## v1.0 — ClearView Native Runtime Parity

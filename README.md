@@ -37,6 +37,10 @@ cargo run -- run examples/hello.clear
 cargo run -- check examples/hello.clear
 cargo run -- check --json examples/hello.clear
 
+# Format a file in place (or check that it is formatted, for CI)
+cargo run -- fmt examples/hello.clear
+cargo run -- fmt --check examples/hello.clear
+
 # Inspect the parsed AST
 cargo run -- ast examples/hello.clear
 ```

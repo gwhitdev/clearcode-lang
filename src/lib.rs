@@ -1,6 +1,7 @@
 //! ClearCode (.clear) — Native Rust Parser & Sandboxed VM (v0.4)
 
 pub mod analysis;
+pub mod format;
 pub mod ast;
 pub mod lexer;
 pub mod parser;
