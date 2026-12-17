@@ -399,6 +399,7 @@ fn nested_programs(n: usize) -> Vec<(&'static str, String)> {
 /// 1 MiB (the Windows main-thread default) in release builds. Unoptimised
 /// debug frames are ~20x larger (~20 KiB per nesting level, ~5 MiB at
 /// `MAX_NESTING_DEPTH`), so debug builds get 16 MiB.
+#[cfg(not(target_family = "wasm"))]
 fn test_stack_size() -> usize {
     let mib = if cfg!(debug_assertions) { 16 } else { 1 };
     mib * 1024 * 1024
@@ -406,6 +407,16 @@ fn test_stack_size() -> usize {
 
 /// Run `f` on a thread with `test_stack_size()`. A stack overflow aborts the
 /// whole test process, so returning at all means no crash.
+///
+/// WebAssembly has no threads here, so `f` runs inline. Rust's WASM targets
+/// link with a 1 MiB stack by default, so this checks the same 1 MiB claim
+/// inside WASM (release builds only, as on native targets).
+#[cfg(target_family = "wasm")]
+fn on_test_stack<T>(f: impl FnOnce() -> T) -> T {
+    f()
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn on_test_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     std::thread::Builder::new()
         .stack_size(test_stack_size())
