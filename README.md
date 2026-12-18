@@ -24,17 +24,24 @@ print("You have {left} tasks left to do!")
 
 ## Quick Start
 
-Requires Rust (`cargo`) — **zero external crates**, compiles in ~3 seconds.
+Requires Rust (`cargo`). The language crate has **zero external crates**; the language server in `lsp/` uses `lsp-types` and `serde_json`.
 
 ```bash
-# Run the full ClearCode conformance & sandbox test suite
-cargo test
+# Run every test: language, conformance & sandbox suites, and the language server
+cargo test --workspace
 
 # Run a ClearCode program natively
 cargo run -- run examples/hello.clear
 
-# Validate syntax or inspect the parsed AST
+# Check syntax and names without running (add --json for machine-readable output)
 cargo run -- check examples/hello.clear
+cargo run -- check --json examples/hello.clear
+
+# Format a file in place (or check that it is formatted, for CI)
+cargo run -- fmt examples/hello.clear
+cargo run -- fmt --check examples/hello.clear
+
+# Inspect the parsed AST
 cargo run -- ast examples/hello.clear
 ```
 
@@ -54,10 +61,26 @@ rustup target add wasm32-wasip1
 CARGO_TARGET_WASM32_WASIP1_RUNNER="wasmtime run --dir=." cargo test --release --target wasm32-wasip1
 ```
 
+### Editor Support (VS Code)
+
+`editors/vscode/` is a VS Code extension: syntax highlighting, errors and warnings as you type, hover documentation, go to definition, find references, rename, outline, completion and signature help. The features come from the `clearcode-lsp` language server, which works with any editor that speaks the Language Server Protocol.
+
+```bash
+# Build the language server
+cargo build --release -p clearcode-lsp
+
+# Build and test the extension
+cd editors/vscode && npm install && npm test
+```
+
+See [editors/vscode/README.md](./editors/vscode/README.md) for installing and packaging.
+
 ## Repository Contents
 
 - [**SPEC.md**](./SPEC.md) — Canonical ClearCode Language Specification (grammar, types, `shape`, reactive primitives, portable stdlib, sandbox guarantees).
 - [**ROADMAP.md**](./ROADMAP.md) — Phased roadmap: native Rust VM -> WebAssembly build & ClearUI integration -> tooling -> ClearView integration.
-- `src/` — Zero-dependency Rust **Lexer** (`lexer.rs`), **AST** (`ast.rs`), **Parser** (`parser.rs`), **Sandboxed VM** (`vm.rs`), and **CLI** (`main.rs`).
-- `conformance/tests.json` & `tests/conformance.rs` — Conformance & sandbox security test suite.
+- `src/` — Zero-dependency Rust **Lexer** (`lexer.rs`), **AST** with source spans (`ast.rs`), **Parser** with error recovery (`parser.rs`), **Sandboxed VM** (`vm.rs`), **Standard-library table** (`stdlib.rs`), **Static analysis** (`analysis.rs`), source positions (`source.rs`), and **CLI** (`main.rs`).
+- `lsp/` — `clearcode-lsp`, the language server.
+- `editors/vscode/` — The VS Code extension.
+- `conformance/tests.json`, `conformance/analysis.json` & `tests/conformance.rs` — Conformance, static-check & sandbox security test suites.
 - `examples/` — Sample `.clear` programs.

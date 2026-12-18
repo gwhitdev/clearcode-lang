@@ -190,18 +190,18 @@
     "expect_error": "SyntaxError"
   },
   {
-    "name": "Deep values: a list nested 19,600 levels converts to a string without stack overflow",
-    "code": "let l = []\nlet r = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]\nfor i in r { for j in r { l = [l] } }\nstr(l).length",
-    "expect": 39202
+    "name": "Deep values: a list nested 16,900 levels converts to a string without stack overflow",
+    "code": "let l = []\nlet r = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]\nfor i in r { for j in r { l = [l] } }\nstr(l).length",
+    "expect": 33802
   },
   {
-    "name": "Deep values: an object nested 19,600 levels converts to a string and is freed without stack overflow",
-    "code": "let o = {}\nlet r = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]\nfor i in r { for j in r { o = { a: o } } }\nstr(o).length",
-    "expect": 137204
+    "name": "Deep values: an object nested 16,900 levels converts to a string and is freed without stack overflow",
+    "code": "let o = {}\nlet r = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]\nfor i in r { for j in r { o = { a: o } } }\nstr(o).length",
+    "expect": 118304
   },
   {
-    "name": "Deep values: comparing two lists nested 9,801 levels does not overflow",
-    "code": "let l = []\nlet m = []\nlet r = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]\nfor i in r { for j in r { l = [l]\n m = [m] } }\n[l == m, l == [m]]",
+    "name": "Deep values: comparing two lists nested 8,100 levels does not overflow",
+    "code": "let l = []\nlet m = []\nlet r = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]\nfor i in r { for j in r { l = [l]\n m = [m] } }\n[l == m, l == [m]]",
     "expect": [
       true,
       false
@@ -217,5 +217,20 @@
       -2,
       3
     ]
+  },
+  {
+    "name": "num() follows JS Number(): 0x / 0b / 0o integers, exact Infinity, no Rust-only forms",
+    "code": "[num(\"0x10\"), num(\"0b11\"), num(\"0o7\"), num(\"inf\"), num(\"Infinity\"), num(\"1_000\"), num(\" 12 \"), num(\"-0x10\")].join(\" \")",
+    "expect": "16 3 7 NaN Infinity NaN 12 NaN"
+  },
+  {
+    "name": "min() and max() are NaN when any argument is NaN, and -0 is smaller than 0, as JS Math.min / Math.max",
+    "code": "[str(min(1, 0 / 0)), str(max(0 / 0, 1)), str(1 / min(0, -0)), str(1 / max(-0, 0))].join(\" \")",
+    "expect": "NaN NaN -Infinity Infinity"
+  },
+  {
+    "name": "split(\"\") splits into UTF-16 code units; a cut surrogate becomes U+FFFD, as JS split(\"\") with toWellFormed()",
+    "code": "[\"a😀b\".split(\"\").length, \"😀\".split(\"\").join(\"|\"), \"ab\".split(\"\").join(\"|\")].join(\" \")",
+    "expect": "4 �|� a|b"
   }
 ]

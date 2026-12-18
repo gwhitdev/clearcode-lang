@@ -167,6 +167,54 @@ fn run_json_conformance_suite() {
     on_test_stack(run_json_conformance_cases);
 }
 
+/// Runs `conformance/analysis.json`: each case lists the diagnostics that
+/// `analyze` must report, in order, with 1-based line and character column.
+#[test]
+fn run_analysis_conformance_suite() {
+    let raw = fs::read_to_string("conformance/analysis.json").unwrap();
+    let mut parser = JsonParser { bytes: raw.as_bytes(), pos: 0 };
+    let JsonVal::Arr(cases) = parser.parse_val() else {
+        panic!("conformance/analysis.json must be a JSON array")
+    };
+    assert!(cases.len() >= 10, "Expected at least 10 analysis cases");
+    for case in cases {
+        let name = case.get("name").unwrap().as_str();
+        let code = case.get("code").unwrap().as_str();
+        let JsonVal::Arr(expected) = case.get("expect").unwrap() else { panic!("'{name}': expect must be a list") };
+        let analysis = clearcode::analyze(code);
+        let got: Vec<String> = analysis
+            .diagnostics
+            .iter()
+            .map(|d| {
+                let (line, col) = analysis.index.line_col(d.span.start);
+                let severity = match d.severity {
+                    clearcode::analysis::Severity::Error => "error",
+                    clearcode::analysis::Severity::Warning => "warning",
+                };
+                format!("{severity} {} {line}:{col} {}", d.code, d.message)
+            })
+            .collect();
+        let want: Vec<String> = expected
+            .iter()
+            .map(|e| {
+                let num = |k: &str| match e.get(k) {
+                    Some(JsonVal::Num(n)) => *n as usize,
+                    other => panic!("'{name}': {k} must be a number, got {other:?}"),
+                };
+                format!(
+                    "{} {} {}:{} {}",
+                    e.get("severity").unwrap().as_str(),
+                    e.get("code").unwrap().as_str(),
+                    num("line"),
+                    num("col"),
+                    e.get("message").unwrap().as_str()
+                )
+            })
+            .collect();
+        assert_eq!(got, want, "Analysis case '{name}'");
+    }
+}
+
 fn run_json_conformance_cases() {
     let raw = fs::read_to_string("conformance/tests.json").unwrap();
     let mut parser = JsonParser { bytes: raw.as_bytes(), pos: 0 };
@@ -312,14 +360,15 @@ fn negative_and_fractional_list_indices_return_none() {
 #[test]
 fn unclosed_block_comment_is_syntax_error() {
     let err = parse("/* never closed").err().unwrap();
-    assert!(err.contains("Unclosed block comment"), "Got: {err}");
+    assert!(err.message.contains("Unclosed block comment"), "Got: {err}");
 }
 
 #[test]
 fn string_interpolation_rejects_statements_and_trailing_tokens_with_source_pos() {
     assert!(parse("\"{let y = 1}\"").is_err());
     let err = parse("\n\n\"{a b}\"").err().unwrap();
-    assert!(err.contains("3:"), "Expected line 3 in error, got: {err}");
+    // `b` is on line 3, column 5; its byte offset is 6.
+    assert_eq!((err.line, err.col, err.span.start), (3, 5, 6), "got: {err}");
 }
 
 #[test]
@@ -444,8 +493,49 @@ fn deep_nesting_within_limit_runs_on_small_stack() {
 fn excessive_nesting_is_syntax_error_not_stack_overflow() {
     for (name, src) in nested_programs(20_000) {
         match eval_on_small_stack(src) {
-            Err(ClearCodeError::Syntax(msg)) if msg.contains("Nesting too deep") => {}
+            Err(ClearCodeError::Syntax(e)) if e.message.contains("Nesting too deep") => {}
             other => panic!("{name}: expected nesting syntax error, got {other:?}"),
         }
     }
 }
+
+/// The words in every `(?<![\\w$])(a|b|c)(?![\\w$])` alternation of a grammar rule.
+fn grammar_words(rule: &JsonVal) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut texts = Vec::new();
+    if let Some(m) = rule.get("match") {
+        texts.push(m.as_str().to_string());
+    }
+    if let Some(JsonVal::Arr(patterns)) = rule.get("patterns") {
+        for p in patterns {
+            if let Some(m) = p.get("match") {
+                texts.push(m.as_str().to_string());
+            }
+        }
+    }
+    for t in texts {
+        if let Some(inner) = t.strip_prefix("(?<![\\w$])(").and_then(|r| r.split(")(?![\\w$])").next()) {
+            words.extend(inner.split('|').map(str::to_string));
+        }
+    }
+    words.sort();
+    words
+}
+
+/// The VS Code grammar must highlight exactly the lexer's keywords and the
+/// standard library's built-in functions.
+#[test]
+fn editor_grammar_matches_the_language() {
+    let raw = fs::read_to_string("editors/vscode/syntaxes/clear.tmLanguage.json").unwrap();
+    let grammar = JsonParser { bytes: raw.as_bytes(), pos: 0 }.parse_val();
+    let repo = grammar.get("repository").unwrap();
+
+    let mut keywords: Vec<String> = clearcode::lexer::KEYWORDS.iter().map(|k| k.to_string()).collect();
+    keywords.sort();
+    assert_eq!(grammar_words(repo.get("keywords").unwrap()), keywords, "grammar keywords");
+
+    let mut builtins: Vec<String> = clearcode::stdlib::FUNCTIONS.iter().map(|f| f.name.to_string()).collect();
+    builtins.sort();
+    assert_eq!(grammar_words(repo.get("builtins").unwrap()), builtins, "grammar built-ins");
+}
+

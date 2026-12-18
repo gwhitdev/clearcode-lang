@@ -1,0 +1,324 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "ClearCode",
+  "scopeName": "source.clear",
+  "fileTypes": [
+    "clear"
+  ],
+  "patterns": [
+    {
+      "include": "#code"
+    }
+  ],
+  "repository": {
+    "code": {
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#function-declaration"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#builtins"
+        },
+        {
+          "include": "#calls"
+        },
+        {
+          "include": "#members"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#braces"
+        },
+        {
+          "include": "#punctuation"
+        },
+        {
+          "include": "#identifiers"
+        }
+      ]
+    },
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.clear",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.clear",
+          "begin": "/\\*",
+          "end": "\\*/",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.comment.begin.clear"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.comment.end.clear"
+            }
+          }
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.clear",
+          "begin": "\"",
+          "end": "\"",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.clear"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.clear"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#escapes"
+            },
+            {
+              "include": "#interpolation"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.clear",
+          "begin": "'",
+          "end": "'",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.clear"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.clear"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#escapes"
+            }
+          ]
+        }
+      ]
+    },
+    "escapes": {
+      "name": "constant.character.escape.clear",
+      "match": "\\\\."
+    },
+    "interpolation": {
+      "name": "meta.interpolation.clear",
+      "contentName": "meta.embedded.expression.clear",
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.interpolation.begin.clear"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.interpolation.end.clear"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#code"
+        }
+      ]
+    },
+    "braces": {
+      "comment": "Paired braces, so that an object inside {expr} does not end the interpolation.",
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.braces.begin.clear"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.braces.end.clear"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#code"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.duration.clear",
+          "match": "\\b\\d+(?:\\.\\d+)?(?:ms|s|m)\\b"
+        },
+        {
+          "name": "constant.numeric.clear",
+          "match": "\\b\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?\\b"
+        }
+      ]
+    },
+    "function-declaration": {
+      "match": "(?<![\\w$])(fn)\\s+([A-Za-z_$][A-Za-z0-9_$]*)",
+      "captures": {
+        "1": {
+          "name": "storage.type.function.clear"
+        },
+        "2": {
+          "name": "entity.name.function.clear"
+        }
+      }
+    },
+    "keywords": {
+      "comment": "Every reserved keyword of SPEC §2.3. A test checks this list against the lexer.",
+      "patterns": [
+        {
+          "name": "storage.type.clear",
+          "match": "(?<![\\w$])(let|fn)(?![\\w$])"
+        },
+        {
+          "name": "keyword.control.clear",
+          "match": "(?<![\\w$])(if|else|for|in|match|return)(?![\\w$])"
+        },
+        {
+          "name": "keyword.operator.logical.clear",
+          "match": "(?<![\\w$])(and|or|not)(?![\\w$])"
+        },
+        {
+          "name": "constant.language.boolean.clear",
+          "match": "(?<![\\w$])(true|false)(?![\\w$])"
+        },
+        {
+          "name": "constant.language.none.clear",
+          "match": "(?<![\\w$])(none)(?![\\w$])"
+        },
+        {
+          "name": "keyword.other.reserved.clear",
+          "match": "(?<![\\w$])(live|auto|by|when|load|stream|action|instant|reload|shape|wait|remember|before|after|group|layout|proxy|deny|reply|use|input|event)(?![\\w$])"
+        }
+      ]
+    },
+    "builtins": {
+      "name": "support.function.builtin.clear",
+      "match": "(?<![\\w$])(print|str|num|bool|keys|values|min|max|round|floor|ceil|abs)(?![\\w$])(?=\\s*\\()"
+    },
+    "calls": {
+      "match": "(?<![\\w$])([A-Za-z_$][A-Za-z0-9_$]*)\\s*(?=\\()",
+      "captures": {
+        "1": {
+          "name": "entity.name.function.call.clear"
+        }
+      }
+    },
+    "members": {
+      "patterns": [
+        {
+          "match": "(\\?\\.|\\.)\\s*([A-Za-z_$][A-Za-z0-9_$]*)\\s*(?=\\()",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.clear"
+            },
+            "2": {
+              "name": "entity.name.function.method.clear"
+            }
+          }
+        },
+        {
+          "match": "(\\?\\.|\\.)\\s*([A-Za-z_$][A-Za-z0-9_$]*)",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.clear"
+            },
+            "2": {
+              "name": "variable.other.property.clear"
+            }
+          }
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "storage.type.function.arrow.clear",
+          "match": "=>"
+        },
+        {
+          "name": "keyword.operator.comparison.clear",
+          "match": "==|!=|<=|>=|<|>"
+        },
+        {
+          "name": "keyword.operator.logical.clear",
+          "match": "\\?\\?|&&|\\|\\||!"
+        },
+        {
+          "name": "keyword.operator.assignment.compound.clear",
+          "match": "\\+=|-=|\\*=|/="
+        },
+        {
+          "name": "keyword.operator.assignment.clear",
+          "match": "="
+        },
+        {
+          "name": "keyword.operator.arithmetic.clear",
+          "match": "[+\\-*/%]"
+        },
+        {
+          "name": "keyword.operator.ternary.clear",
+          "match": "\\?|:"
+        }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        {
+          "name": "punctuation.separator.comma.clear",
+          "match": ","
+        },
+        {
+          "name": "punctuation.terminator.statement.clear",
+          "match": ";"
+        },
+        {
+          "name": "meta.brace.round.clear",
+          "match": "[()]"
+        },
+        {
+          "name": "meta.brace.square.clear",
+          "match": "[\\[\\]]"
+        }
+      ]
+    },
+    "identifiers": {
+      "patterns": [
+        {
+          "name": "variable.language.wildcard.clear",
+          "match": "(?<![\\w$])_(?![\\w$])"
+        },
+        {
+          "name": "variable.other.clear",
+          "match": "[A-Za-z_$][A-Za-z0-9_$]*"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,16 @@
+[package]
+name = "clearcode-lsp"
+version = "0.1.0"
+edition = "2021"
+description = "Language server for ClearCode (.clear)"
+license = "MIT"
+
+[[bin]]
+name = "clearcode-lsp"
+path = "src/main.rs"
+
+[dependencies]
+clearcode = { path = ".." }
+lsp-types = "0.97"
+serde = "1"
+serde_json = "1"

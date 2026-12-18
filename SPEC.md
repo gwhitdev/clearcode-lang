@@ -183,9 +183,9 @@ ClearCode values cross into JavaScript in the browser (ClearUI), and DOM strings
 - **Numbers**: IEEE-754 `f64` (supports scientific notation `1e3`, `1.5e-2`). `1 / 0` formats as `"Infinity"`, `-1 / 0` as `"-Infinity"`, `NaN` as `"NaN"`, `-0.0` as `"0"`.
 - **Number to string**: Exactly JS `Number.prototype.toString()`: the fewest digits that convert back to the same number, and an exact tie between two such forms takes the even last digit (`744106116989913.25` gives `"744106116989913.2"`). Exponent notation is used from `1e21` up and below `1e-6`: `str(1e21) == "1e+21"`, `str(0.000001) == "0.000001"`, `str(1e-7) == "1e-7"`.
 - **`round(n)`**: Ties round toward `+Infinity` (JS `Math.round` semantics: `round(-2.5) == -2`).
-- **`num(v)`**: `num(true) == 1`, `num(false) == 0`, `num(none) == 0`, `num("") == 0`, `num(" 42 ") == 42`, invalid strings return `NaN`.
-- **`min()` / `max()`**: With no numeric arguments, `min()` returns `Infinity` and `max()` returns `-Infinity`.
-- **Strings**: `.length` and `.slice(start, end?)` operate on UTF-16 code units (JS parity: `"😀".length == 2`). `"ab".split("")` returns `["a", "b"]`.
+- **`num(v)`**: `num(true) == 1`, `num(false) == 0`, `num(none) == 0`. A string converts exactly as JavaScript's `Number(s)`: surrounding whitespace is ignored, `num("") == 0`, `num(" 42 ") == 42`, `num("1e3") == 1000`, `num("0x10") == 16` (also `0o` and `0b`, without a sign), `num("Infinity")` is `Infinity`; anything else, such as `"inf"` or `"1_000"`, is `NaN`.
+- **`min()` / `max()`**: Non-number arguments are ignored. With no numeric arguments, `min()` returns `Infinity` and `max()` returns `-Infinity`. As in JavaScript, the result is `NaN` if any argument is `NaN`, and `-0` counts as smaller than `0`.
+- **Strings**: `.length` and `.slice(start, end?)` operate on UTF-16 code units (JS parity: `"😀".length == 2`). `"ab".split("")` returns `["a", "b"]`; it splits into UTF-16 code units, so an emoji becomes two `�` items (see the next rule).
 - **Strings are always well-formed**: A string never holds half of a UTF-16 surrogate pair. When `.slice` cuts a pair (an emoji, for example), each half that is cut off becomes U+FFFD `�`: `"😀abc".slice(1, 3) == "�a"`. This is the same result as JavaScript's `"😀abc".slice(1, 3).toWellFormed()`.
 - **Indexing**: Negative, fractional, or out-of-bounds list reads return `none`. Unknown properties/methods on `String` and `List` throw a runtime error.
 - **Block Expressions**: Both `match` block arms and lambda blocks evaluate to their last expression when no explicit `return` is executed; `return` inside a `match` arm exits the enclosing function.
@@ -201,3 +201,34 @@ Every change to the VM **must** keep these engineering invariants:
 4. **Significant Newlines & Full Keyword Reservation**: Newlines terminate statements (§1.5), and all 36 keywords in §2.3 must be reserved by every lexer.
 5. **Single-Source Conformance**: The test suite executes `conformance/tests.json` directly (no hand-copied test duplicates), natively and in WebAssembly, and every new feature or bug fix must ship with both happy-path and adversarial/error-path tests.
 6. **WebAssembly Compatibility**: The library must build for `wasm32-unknown-unknown` and pass the test suite on `wasm32-wasip1`. It must not use threads or touch the filesystem, processes or environment variables (the CLI in `src/main.rs` may). A WASM module has a 1 MiB stack by default, so every limit in §7 must hold on a 1 MiB stack in a release build.
+
+---
+
+## 10. Static Checks (`clearcode check` and Editors)
+
+`clearcode check` and the language server analyse a program without running it. The rules match the VM, so a warning points at code that fails or misbehaves when it runs. Test cases: `conformance/analysis.json`.
+
+**Scopes.** The root scope holds the built-in functions (§6) and the top-level names. Every `{ }` block is a scope; a function or lambda adds a scope for its parameters, and a `for` loop adds one for its loop variable. `let x` again in the same scope reassigns the same variable.
+
+**Visibility.** Code that runs straight away can use a name only after the statement that declares it. A function or lambda body runs later, when it is called, so it can use every name of the scopes around it, including names declared after it. This makes recursion and mutual recursion work.
+
+| Code | Severity | Meaning |
+| :--- | :--- | :--- |
+| `syntax` | error | The program does not parse. After an error, checking continues with the next statement, so one run reports every syntax error. |
+| `unknown-name` | warning | A name that no scope declares (often a typo: `prnt`). |
+| `use-before-declaration` | warning | Straight-line code uses a name before its `let` or `fn`. |
+| `assign-undeclared` | warning | `x = ...` where no scope declares `x`. Use `let x = ...`. |
+
+`clearcode check --json <file>` prints the diagnostics as a JSON array of `{severity, code, message, line, col, end_line, end_col}`, with 1-based lines and character columns. It exits with status 1 when there is an error, and 0 when there are only warnings.
+
+---
+
+## 11. Formatting (`clearcode fmt` and Editors)
+
+`clearcode fmt <file>` rewrites a file in the standard layout; `clearcode fmt --check <file>` only reports whether it is formatted (exit status 1 if not). Editors format through the language server. The formatter changes only whitespace that cannot change what a program means, and refuses code that does not parse:
+
+- Each line is indented by its bracket depth (two spaces per level by default; editors may ask for another indent), plus one level for a line that continues the previous one: it starts with `.`, `?.`, `?` or `:`, or the previous line ends with an operator.
+- Trailing whitespace is removed, runs of blank lines become one, blank lines at the start are removed, and the file ends with exactly one line break. `\r\n` line breaks are kept.
+- Spacing inside a line is left as written. Lines inside a multi-line string or block comment are left exactly as written.
+
+The formatted program always has the same tokens as the original.
